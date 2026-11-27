@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme Invoices</title>
+<style>
+  :root { --ink: #1d2330; --muted: #5b6475; --brand: #1f5fbf; --line: #e3e6ec; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, Helvetica, Arial, sans-serif; color: var(--ink); background: #ffffff; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 40px 60px; }
+  header { display: flex; justify-content: space-between; align-items: center; font-size: 15px; }
+  header strong { font-size: 18px; }
+  header nav a { color: var(--muted); text-decoration: none; margin-left: 24px; }
+  .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: center; padding: 64px 0 48px; }
+  h1 { font-size: 52px; line-height: 1.1; font-weight: 700; margin: 0 0 18px; }
+  .lead { font-size: 19px; line-height: 1.55; color: var(--muted); margin: 0; max-width: 480px; }
+  .ctas { margin-top: 28px; display: flex; gap: 20px; align-items: center; }
+  .btn { padding: 13px 22px; border-radius: 6px; background: var(--brand); color: #fff; font-weight: 600; text-decoration: none; }
+  .link { color: var(--brand); font-weight: 600; text-decoration: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; border: 1px solid var(--line); border-radius: 6px; }
+  th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; background: #f6f7f9; }
+  td.amount { text-align: right; font-variant-numeric: tabular-nums; }
+  .status { font-size: 13px; font-weight: 600; }
+  .paid { color: #1d7a46; } .due { color: #a45a00; }
+  h2 { font-size: 28px; margin: 0 0 16px; }
+  .features { padding-top: 8px; }
+  .features ul { margin: 0; padding-left: 20px; columns: 2; column-gap: 56px; font-size: 17px; line-height: 1.6; color: var(--ink); }
+  .features li { margin-bottom: 10px; break-inside: avoid; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <strong>Acme Invoices</strong>
+    <nav><a href="#">Pricing</a><a href="#">Help</a><a href="#">Sign in</a></nav>
+  </header>
+  <section class="hero">
+    <div>
+      <h1>Send invoices and get paid on time</h1>
+      <p class="lead">Create an invoice in a minute, send it by email, and let Acme remind the client before and after the due date. Payments by card or bank transfer go straight to your account.</p>
+      <div class="ctas">
+        <a class="btn" href="#">Start free trial</a>
+        <a class="link" href="#">See pricing</a>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Client</th><th>Due</th><th>Status</th><th class="amount">Amount</th></tr></thead>
+      <tbody>
+        <tr><td>Harbor Studio</td><td>3 Dec</td><td class="status paid">Paid</td><td class="amount">€1,200.00</td></tr>
+        <tr><td>Kestrel Labs</td><td>10 Dec</td><td class="status due">Due in 5 days</td><td class="amount">€860.00</td></tr>
+        <tr><td>Marlow &amp; Sons</td><td>18 Dec</td><td class="status due">Sent</td><td class="amount">€2,450.00</td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section class="features">
+    <h2>What it does</h2>
+    <ul>
+      <li>Drafts an invoice from your last one for the same client, with the rates filled in.</li>
+      <li>Sends reminders 3 days before and 1 day after the due date, which you can switch off per client.</li>
+      <li>Accepts card and bank transfer payments and marks the invoice paid when the money arrives.</li>
+      <li>Exports a CSV for your accountant at the end of each month.</li>
+    </ul>
+  </section>
+</div>
+</body>
+</html>

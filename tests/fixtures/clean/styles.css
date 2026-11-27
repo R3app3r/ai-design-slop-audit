@@ -1,0 +1,7 @@
+:root { --text: #1a1a1a; --bg: #ffffff; --link: #0b5fff; }
+body { margin: 0; font-family: system-ui, sans-serif; color: var(--text); background: var(--bg); line-height: 1.6; }
+header, main { max-width: 42rem; margin: 0 auto; padding: 1rem; }
+header a { margin-right: 1rem; color: var(--link); }
+h1 { font-size: 2.25rem; margin: 1rem 0; }
+h2 { font-size: 1.5rem; margin: 2rem 0 0.5rem; }
+.button { display: inline-block; padding: 0.5rem 1rem; background: var(--link); color: #fff; border-radius: 4px; text-decoration: none; }

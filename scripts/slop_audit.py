@@ -1,0 +1,1466 @@
+#!/usr/bin/env python3
+"""AI design slop audit: scan a codebase's HTML/CSS/templates for the 35
+SLOP-01..SLOP-35 indicators and print a Markdown or JSON report.
+
+Usage:
+    python scripts/slop_audit.py <path> [--format md|json] [--min-severity low|medium|high]
+                                 [--min-confidence low|medium|high] [--ignore X ...]
+                                 [--fail-on N] [-o FILE]
+
+Standard library only, Python 3.9+. Static analysis only: it never runs or
+renders your code, so every finding carries a confidence level and should be
+reviewed by a human. To add a rule, append a Rule(...) to RULES (see the
+"RULES" section) and, for anything beyond a regex, write a small check function.
+
+Suppress a finding in source with a comment containing `slop-ignore` (this or
+the previous line), optionally followed by IDs: `slop-ignore SLOP-24`.
+Suppress a whole file with `slop-ignore-file` in its first 2000 characters.
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import colorsys
+import fnmatch
+import html
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+__version__ = "1.0.0"
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+SKIP_DIRS = {
+    "node_modules", "bower_components", "vendor", "dist", "build", "out", "output",
+    "coverage", "target", "tmp", "temp", "__pycache__", "venv", "env", "site-packages",
+    "_site", "storybook-static", "jspm_packages",
+}
+CSS_EXT = {".css", ".scss", ".sass", ".less", ".pcss", ".postcss"}
+MARKUP_EXT = {
+    ".html", ".htm", ".xhtml", ".jsx", ".tsx", ".vue", ".svelte", ".astro", ".php", ".phtml",
+    ".twig", ".liquid", ".hbs", ".handlebars", ".mustache", ".njk", ".erb", ".ejs",
+    ".cshtml", ".razor", ".jinja", ".jinja2", ".j2",
+}
+SCRIPT_EXT = {".js", ".mjs", ".cjs", ".ts", ".mts"}
+JSX_LIKE = {".jsx", ".tsx", ".vue", ".svelte", ".astro"}
+SCRIPTY = JSX_LIKE | SCRIPT_EXT
+MAX_FILE_BYTES = 1_500_000
+
+LEVELS = {"low": 0, "medium": 1, "high": 2}
+SEV_WEIGHT = {"low": 1, "medium": 2, "high": 3}
+CONF_FACTOR = {"low": 0.4, "medium": 0.7, "high": 1.0}
+
+# --------------------------------------------------------------------------
+# Small helpers
+# --------------------------------------------------------------------------
+
+_NONNL = re.compile(r"[^\n]")
+
+
+def blank(s: str, rx: "re.Pattern[str]") -> str:
+    """Replace every match with spaces (newlines kept) so offsets stay valid."""
+    return rx.sub(lambda m: _NONNL.sub(" ", m.group(0)), s)
+
+
+def keep_spans(raw: str, spans: Iterable[Tuple[int, int]]) -> str:
+    """Return a same-length string that only keeps the given spans of raw."""
+    buf = list(_NONNL.sub(" ", raw))
+    for a, b in spans:
+        buf[a:b] = raw[a:b]
+    return "".join(buf)
+
+
+def match_close(s: str, i: int, op: str, cl: str, limit: int = 1200) -> int:
+    depth = 0
+    for j in range(i, min(len(s), i + limit)):
+        c = s[j]
+        if c == op:
+            depth += 1
+        elif c == cl:
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+def parse_color(tok: str) -> Optional[Tuple[float, float, float]]:
+    """Return (hue 0-360, saturation 0-1, lightness 0-1) for hex/rgb()/hsl()."""
+    tok = tok.strip().lower()
+    try:
+        if tok.startswith("#"):
+            h = tok[1:]
+            if len(h) in (3, 4):
+                h = "".join(c * 2 for c in h[:3])
+            if len(h) in (6, 8):
+                r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+            else:
+                return None
+        elif tok.startswith("rgb"):
+            nums = re.findall(r"[\d.]+", tok)[:3]
+            r, g, b = (float(n) / 255.0 for n in nums)
+        elif tok.startswith("hsl"):
+            nums = re.findall(r"[\d.]+", tok)[:3]
+            return (float(nums[0]), float(nums[1]) / 100.0, float(nums[2]) / 100.0)
+        else:
+            return None
+    except (ValueError, IndexError):
+        return None
+    h_, l_, s_ = colorsys.rgb_to_hls(r, g, b)
+    return (h_ * 360.0, s_, l_)
+
+
+def is_cream(tok: str) -> bool:
+    c = parse_color(tok)
+    if not c:
+        return False
+    h, s, l = c
+    return 28 <= h <= 56 and 0.2 <= s <= 1.0 and 0.82 <= l <= 0.985
+
+
+def is_green(tok: str) -> bool:
+    c = parse_color(tok)
+    if not c:
+        return False
+    h, s, l = c
+    return 85 <= h <= 175 and s >= 0.35 and 0.2 <= l <= 0.8
+
+
+COLOR_RX = re.compile(
+    r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b|rgba?\(\s*\d+[\s,]+\d+[\s,]+\d+[^)]*\)|hsla?\([^)]*\)"
+)
+
+# --------------------------------------------------------------------------
+# Context: one parsed file with several offset-aligned "views"
+# --------------------------------------------------------------------------
+
+STYLE_BLOCK = re.compile(r"<style\b[^>]*>([\s\S]*?)</style>", re.I)
+SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>([\s\S]*?)</script>", re.I)
+STYLE_ATTR = re.compile(r"(?<![\w-])(?::|v-bind:)?style\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.I)
+JSX_STYLE = re.compile(r"(?<![\w-])style\s*=\s*\{\{([\s\S]{0,800}?)\}\}")
+CSS_IN_JS = re.compile(
+    r"(?:\bcss|\bkeyframes|\bcreateGlobalStyle|\binjectGlobal|\bstyled(?:\.\w+|\([^)\n]*\))(?:\.attrs\([^)]*\))?)"
+    r"\s*(?:<[^`>]*>)?\s*`([^`]*)`"
+)
+CSS_COMMENT = re.compile(r"/\*[\s\S]*?\*/")
+CSS_LINE_COMMENT = re.compile(r"(?<![:\w\"'(])//[^\n]*")
+HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
+CLASS_ATTR_Q = re.compile(
+    r"(?<![\w-])(?:class|className|:class|v-bind:class|\[ngClass\]|ngClass|class:list|tw)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')"
+)
+CLASS_ATTR_B = re.compile(r"(?<![\w-])(?:className|:class|class:list|class|\[ngClass\]|ngClass)\s*=\s*\{")
+CLASS_CALL = re.compile(r"(?<![\w.])(?:clsx|cn|cva|twMerge|twJoin|classnames|classNames|cx|tv)\s*\(")
+TW_TAG = re.compile(r"(?<![\w.])tw\s*`([^`]*)`")
+APPLY = re.compile(r"@apply\s+([^;}\n]+)")
+STRING_LIT = re.compile(r"([\"'`])((?:\\.|(?!\1)[^\\\n])*)\1")
+
+TEXT_MASKS = [re.compile(p, re.I) for p in (
+    r"<script\b[\s\S]*?</script>", r"<style\b[\s\S]*?</style>", r"<!--[\s\S]*?-->", r"<svg\b[\s\S]*?</svg>",
+    r"<pre\b[\s\S]*?</pre>", r"<code\b[\s\S]*?</code>", r"<textarea\b[\s\S]*?</textarea>",
+    r"<\?[\s\S]*?\?>", r"\{\{[\s\S]*?\}\}", r"\{%[\s\S]*?%\}", r"\{#[\s\S]*?#\}", r"<%[\s\S]*?%>",
+    r"@\{[\s\S]*?\n\}", r"@code\s*\{[\s\S]*?\n\}",
+)]
+ASTRO_FRONT = re.compile(r"\A---[\s\S]*?\n---", re.M)
+JSX_BRACES = re.compile(r"\{[^{}]*\}")
+ANY_TAG = re.compile(r"<[A-Za-z/!][^>]*>")
+
+
+@dataclass
+class Finding:
+    rule: str
+    file: str
+    line: int
+    confidence: str
+    message: str
+    snippet: str
+
+
+class Ctx:
+    def __init__(self, rel: str, ext: str, raw: str):
+        self.rel = rel
+        self.ext = ext
+        self.raw = raw
+        self.kind = "css" if ext in CSS_EXT else ("markup" if ext in MARKUP_EXT else "script")
+        self.findings: List[Finding] = []
+        self.lines = raw.split("\n")
+        pos, starts = 0, [0]
+        for ln in self.lines:
+            pos += len(ln) + 1
+            starts.append(pos)
+        self.starts = starts
+        self._cache: Dict[str, object] = {}
+        head = raw[:2000]
+        m = re.search(r"slop-ignore-file(?:\s*[:=]?\s*((?:SLOP-\d+[,\s]*)+))?", head, re.I)
+        self.file_ignore: Optional[set] = None
+        if m:
+            self.file_ignore = set(re.findall(r"SLOP-\d+", (m.group(1) or "").upper())) or {"*"}
+
+    # -- positions -----------------------------------------------------
+    def line_of(self, off: int) -> int:
+        return bisect.bisect_right(self.starts, off)
+
+    def snippet(self, off: int) -> str:
+        ln = self.line_of(off) - 1
+        text = self.lines[ln] if 0 <= ln < len(self.lines) else ""
+        col = off - self.starts[ln]
+        if len(text) > 170:
+            a = max(0, col - 70)
+            text = ("..." if a else "") + text[a:a + 160] + "..."
+        return text.strip()
+
+    def suppressed(self, rule: str, off: int) -> bool:
+        if self.file_ignore and ("*" in self.file_ignore or rule in self.file_ignore):
+            return True
+        ln = self.line_of(off) - 1
+        for k in (ln, ln - 1):
+            if 0 <= k < len(self.lines):
+                m = re.search(r"slop-ignore(?!-file)(?:\s*[:=]?\s*((?:SLOP-\d+[,\s]*)+))?", self.lines[k], re.I)
+                if m:
+                    ids = set(re.findall(r"SLOP-\d+", (m.group(1) or "").upper()))
+                    if not ids or rule in ids:
+                        return True
+        return False
+
+    def emit(self, rule: str, off: int, conf: str, msg: str) -> None:
+        if self.suppressed(rule, off):
+            return
+        self.findings.append(Finding(rule, self.rel, self.line_of(off), conf, msg, self.snippet(off)))
+
+    # -- views ---------------------------------------------------------
+    def view(self, name: str):
+        if name == "raw":
+            return self.raw
+        if name not in self._cache:
+            self._cache[name] = getattr(self, "_build_" + name)()
+        return self._cache[name]
+
+    def _css_regions(self) -> List[Tuple[int, int]]:
+        raw = self.raw
+        if self.kind == "css":
+            return [(0, len(raw))]
+        regs: List[Tuple[int, int]] = []
+        for m in STYLE_BLOCK.finditer(raw):
+            regs.append(m.span(1))
+        for m in STYLE_ATTR.finditer(raw):
+            regs.append(m.span(1) if m.group(1) is not None else m.span(2))
+        for m in JSX_STYLE.finditer(raw):
+            regs.append(m.span(1))
+        for m in CSS_IN_JS.finditer(raw):
+            regs.append(m.span(1))
+        return regs
+
+    def _build_css(self) -> str:
+        t = keep_spans(self.raw, self._css_regions())
+        t = blank(t, CSS_COMMENT)
+        if self.ext in (".scss", ".sass", ".less"):
+            t = blank(t, CSS_LINE_COMMENT)
+        return t
+
+    def _build_class_spans(self) -> List[Tuple[int, int]]:
+        raw, spans = self.raw, []
+        if self.kind != "css":
+            for m in CLASS_ATTR_Q.finditer(raw):
+                spans.append(m.span(1) if m.group(1) is not None else m.span(2))
+            for m in CLASS_ATTR_B.finditer(raw):
+                i = m.end() - 1
+                j = match_close(raw, i, "{", "}", 1500)
+                if j > 0:
+                    spans.append((i + 1, j))
+            for m in CLASS_CALL.finditer(raw):
+                i = m.end() - 1
+                j = match_close(raw, i, "(", ")", 1500)
+                if j > 0:
+                    spans.append((i + 1, j))
+            for m in TW_TAG.finditer(raw):
+                spans.append(m.span(1))
+        for m in APPLY.finditer(raw):
+            spans.append(m.span(1))
+        return sorted(set(spans))
+
+    def _build_tw(self) -> str:
+        return keep_spans(self.raw, self.view("class_spans"))
+
+    def _build_markup(self) -> str:
+        if self.kind != "markup":
+            return ""
+        t = blank(self.raw, HTML_COMMENT)
+        if self.ext not in JSX_LIKE:
+            t = blank(t, re.compile(r"<script\b[\s\S]*?</script>", re.I))
+        t = blank(t, re.compile(r"<style\b[\s\S]*?</style>", re.I))
+        return t
+
+    def _build_script(self) -> str:
+        if self.kind == "css":
+            return ""
+        if self.kind == "script" or self.ext in JSX_LIKE:
+            return self.raw
+        return keep_spans(self.raw, [m.span(1) for m in SCRIPT_BLOCK.finditer(self.raw)])
+
+    def _build_text(self) -> str:
+        if self.kind != "markup":
+            return ""
+        s = self.raw
+        if self.ext == ".astro":
+            s = blank(s, ASTRO_FRONT)
+        for rx in TEXT_MASKS:
+            s = blank(s, rx)
+        if self.ext in JSX_LIKE:
+            for _ in range(3):
+                s = blank(s, JSX_BRACES)
+        return blank(s, ANY_TAG)
+
+    def _build_strings(self) -> str:
+        if self.ext not in SCRIPTY and self.ext != ".php":
+            return ""
+        raw = self.raw
+        buf = list(_NONNL.sub(" ", raw))
+        for m in STRING_LIT.finditer(raw):
+            s = m.group(2)
+            if re.search(r"[A-Za-z]{2,}\s+[A-Za-z]{2,}", s):
+                a = m.start(2)
+                buf[a:a + len(s)] = s
+        return "".join(buf)
+
+    def _build_blocks(self) -> List[Tuple[int, int, str]]:
+        out = []
+        for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", self.view("css")):
+            out.append((m.start(2), m.end(2), m.group(1).strip()))
+        if self.kind != "css":   # inline styles behave like one-declaration-block rules
+            for rx in (STYLE_ATTR, JSX_STYLE):
+                for m in rx.finditer(self.raw):
+                    a, b = m.span(1) if m.group(1) is not None else m.span(2)
+                    out.append((a, b, "inline style"))
+            out.sort()
+        return out
+
+    def blocks(self) -> List[Tuple[int, int, str]]:
+        return self.view("blocks")
+
+    def block_at(self, off: int) -> Optional[Tuple[int, int, str]]:
+        bl = self.blocks()
+        starts = [b[0] for b in bl]
+        i = bisect.bisect_right(starts, off) - 1
+        if i >= 0 and bl[i][0] <= off <= bl[i][1]:
+            return bl[i]
+        return None
+
+    def class_spans(self) -> List[Tuple[int, int]]:
+        return self.view("class_spans")
+
+    def css_text(self) -> str:
+        return self.view("css")
+
+
+# --------------------------------------------------------------------------
+# Rule model
+# --------------------------------------------------------------------------
+
+VARIANT = r"(?:[\w\[\]&>*=.()\-]+:)*"
+
+
+def TW(body: str, flags: int = 0) -> "re.Pattern[str]":
+    """Compile a Tailwind-style utility token matcher (handles variants like md:hover:)."""
+    return re.compile(r"(?<![^\s\"'`{(,\[])" + VARIANT + r"!?(?:" + body + r")(?![\w\-])", flags)
+
+
+@dataclass
+class Pat:
+    scope: str          # css | tw | text | copy | markup | script | raw
+    rx: "re.Pattern[str]"
+    conf: str
+    msg: str
+    min_count: int = 1  # only report when at least this many matches exist in the file
+    flt: Optional[Callable] = None   # (match, ctx, view) -> bool | confidence string
+    kinds: Optional[Tuple[str, ...]] = None
+
+
+def P(scope: str, rx, conf: str, msg: str, min_count: int = 1, flt=None, kinds=None, flags=re.I) -> Pat:
+    if isinstance(rx, str):
+        rx = re.compile(rx, flags)
+    return Pat(scope, rx, conf, msg, min_count, flt, kinds)
+
+
+@dataclass
+class Rule:
+    id: str
+    name: str
+    group: str
+    severity: str
+    avoid: str
+    instead: str
+    pats: List[Pat] = field(default_factory=list)
+    check: Optional[Callable[[Ctx, "Rule"], None]] = None
+    heuristic: bool = False   # True when the signals are weak by nature (review by hand)
+
+
+def views_for(ctx: Ctx, scope: str) -> List[str]:
+    if scope == "copy":
+        return [ctx.view("text"), ctx.view("strings")]
+    return [ctx.view(scope)]
+
+
+def run_rule(ctx: Ctx, rule: Rule) -> None:
+    for p in rule.pats:
+        if p.kinds and ctx.kind not in p.kinds:
+            continue
+        hits = []
+        for v in views_for(ctx, p.scope):
+            if not v:
+                continue
+            for m in p.rx.finditer(v):
+                conf = p.conf
+                if p.flt:
+                    r = p.flt(m, ctx, v)
+                    if not r:
+                        continue
+                    if isinstance(r, str):
+                        conf = r
+                hits.append((m, conf))
+        if len(hits) >= p.min_count:
+            suffix = " (x%d in file)" % len(hits) if p.min_count > 1 else ""
+            for m, conf in hits:
+                ctx.emit(rule.id, m.start(), conf, p.msg + suffix)
+    if rule.check:
+        rule.check(ctx, rule)
+
+
+# --------------------------------------------------------------------------
+# Filters and checks used by the rules below
+# --------------------------------------------------------------------------
+
+NON_NEUTRAL = re.compile(
+    r"#(?!(?:0{3,6}|f{3,6})\b)[0-9a-f]{3,8}\b|hsla?\(|var\(|"
+    r"rgba?\(\s*(?!0\s*,\s*0\s*,\s*0|255\s*,\s*255\s*,\s*255)|"
+    r"\b(?:red|orange|yellow|amber|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|"
+    r"gold|crimson|magenta|navy|coral|salmon|tomato|aqua|turquoise)\b", re.I)
+
+
+def flt_gradient_colored(m, ctx, v):
+    i = m.end() - 1
+    j = match_close(v, i, "(", ")", 600)
+    inner = v[i:j + 1] if j > 0 else v[i:i + 200]
+    return bool(NON_NEUTRAL.search(inner))
+
+
+def flt_letter_spacing(m, ctx, v):
+    num = float(m.group(1).replace(" ", ""))
+    unit = (m.group(2) or "").lower()
+    a = abs(num)
+    if unit in ("em", "rem"):
+        return "high" if a >= 0.02 else ("medium" if a >= 0.01 else False)
+    if unit == "px":
+        return "high" if a >= 0.5 else ("medium" if a >= 0.3 else False)
+    return False
+
+
+def flt_radius_large(m, ctx, v):
+    n, unit = float(m.group(1)), m.group(2).lower()
+    px = n if unit == "px" else n * 16
+    return 24 <= px <= 96
+
+
+def flt_real(m, ctx, v):
+    tail = v[m.end():m.end() + 14].lower()
+    return not re.match(r"[- ]?(?:estate|time|numbers?|property|madrid|id\b)", tail)
+
+
+SOURCE_NEAR = re.compile(
+    r"\bsources?\b|according to|\bstudy\b|\bsurvey\b|\breport\b|footnote|as of\b|data from|based on|\bn\s?=|"
+    r"<a\s|<sup|cite|methodology|\*", re.I)
+
+
+def flt_stat(m, ctx, v):
+    a, b = max(0, m.start() - 250), min(len(ctx.raw), m.end() + 250)
+    if SOURCE_NEAR.search(ctx.raw[a:b]):
+        return False
+    after = v[m.end():m.end() + 12].lower()
+    if re.match(r"\s*(?:off|discount)", after):
+        return False
+    return True
+
+
+def flt_percent(m, ctx, v):
+    if not flt_stat(m, ctx, v):
+        return False
+    near = v[max(0, m.start() - 40):m.end() + 50].lower()
+    if re.search(r"uptime|satisf|faster|increase|growth|accura|success|guarantee|customers|users|of (?:our|all)|"
+                 r"improv|reduc|boost|saved|savings|roi|retention|conversion", near):
+        return "medium"
+    return "low"
+
+
+def flt_solid_border(m, ctx, v):
+    seg = v[m.end():m.end() + 60]
+    if re.match(r"\s*(?:transparent|currentcolor|inherit|none)\b", seg, re.I):
+        return False
+    c = re.match(r"\s*(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|hsla?\([^)]*\))", seg)
+    if c:
+        col = parse_color(c.group(1))
+        if col and col[1] < 0.15:      # grey / black / white borders are not "accent" borders
+            return False
+        return "high"
+    if re.match(r"\s*var\(\s*--[\w-]*(?:accent|primary|brand|color|theme|secondary)", seg, re.I):
+        return "high"
+    return "medium"
+
+
+def check_pills(ctx: Ctx, rule: Rule) -> None:
+    sem = re.compile(r"(?:^|[\s_-])(?:badge|pill|chip|tag|label-pill)s?(?:$|[\s_-])", re.I)
+    hits = []
+    for a, b in ctx.class_spans():
+        flat = " ".join(ctx.raw[a:b].split())
+        tokens = [t.split(":")[-1] for t in flat.split()]
+        if sem.search(flat):
+            hits.append((a, "semantic badge/pill/chip/tag class"))
+        elif ("rounded-full" in tokens and any(re.match(r"px-\d", t) for t in tokens)
+              and any(re.match(r"text-(?:xs|sm|\[1\d?px\])", t) for t in tokens)
+              and any(t == "border" or t.startswith("bg-") or t.startswith("border-") for t in tokens)):
+            hits.append((a, "utility-built pill (rounded-full + px + small text + border/bg)"))
+    if len(hits) >= 3:
+        conf = "high" if len(hits) >= 8 else "medium"
+        for off, why in hits:
+            ctx.emit(rule.id, off, conf, "%s; %d pill-like elements in file" % (why, len(hits)))
+
+
+TRAFFIC = re.compile(r"#ff5f5[67]|#ffbd2e|#febc2e|#27c93f|#28c840|#28ca42|#ff605c|#ffbd44|#00ca4e", re.I)
+
+
+def check_mock_ui(ctx: Ctx, rule: Rule) -> None:
+    raw = ctx.raw
+    lights = set(m.group(0).lower() for m in TRAFFIC.finditer(raw))
+    if len(lights) >= 2:
+        m = TRAFFIC.search(raw)
+        if m:
+            ctx.emit(rule.id, m.start(), "high", "macOS-style window dots (red/yellow/green) used to fake an app window")
+    tw = ctx.view("tw")
+    reds = [m.start() for m in re.finditer(r"bg-(?:red|rose)-[45]00", tw)]
+    yel = [m.start() for m in re.finditer(r"bg-(?:yellow|amber)-[3-5]00", tw)]
+    grn = [m.start() for m in re.finditer(r"bg-(?:green|emerald)-[45]00", tw)]
+    if reds and yel and grn and max(reds[0], yel[0], grn[0]) - min(reds[0], yel[0], grn[0]) < 700:
+        ctx.emit(rule.id, reds[0], "medium", "red/yellow/green dot trio built from utilities (fake window chrome)")
+    names = re.compile(
+        r"(?:class|className|id)\s*=\s*[\"'{`][^\"'`}]*?\b[\w-]*(?:mockup|mock-up|device-frame|phone-frame|browser-frame|"
+        r"browser-mock|window-chrome|fake-ui|mock-ui|laptop-frame|device-mock|hero-mock)[\w-]*", re.I)
+    for m in names.finditer(ctx.view("markup")):
+        ctx.emit(rule.id, m.start(), "medium", "mock device/browser/UI frame used as decoration")
+    for m in re.finditer(r"\.[\w-]*(?:mockup|device-frame|phone-frame|browser-frame|window-chrome|fake-ui|mock-ui)[\w-]*\s*[{,]",
+                         ctx.css_text(), re.I):
+        ctx.emit(rule.id, m.start(), "medium", "CSS for a mock device/browser/UI frame")
+    if ctx.kind == "markup":
+        depth, worst, at = 0, 0, 0
+        void = {"br", "hr", "img", "input", "meta", "link", "source", "area", "base", "col", "embed", "wbr", "track", "path"}
+        for m in re.finditer(r"<(/?)([A-Za-z][\w:-]*)\b[^>]*?(/?)>", ctx.view("markup")):
+            closing, name, selfc = m.group(1), m.group(2).lower(), m.group(3)
+            if closing:
+                depth = max(0, depth - 1)
+            elif not selfc and name not in void:
+                depth += 1
+                if depth > worst:
+                    worst, at = depth, m.start()
+        if worst >= 18:
+            ctx.emit(rule.id, at, "low", "very deep DOM nesting (%d levels): possible over-built UI" % worst)
+
+
+def check_opacities(ctx: Ctx, rule: Rule) -> None:
+    tw = ctx.view("tw")
+    seen: Dict[str, int] = {}
+    rx = re.compile(
+        r"(?<![^\s\"'`{(,\[])" + VARIANT + r"!?((?:bg|text|border|ring|from|via|to|shadow|divide|outline|fill|stroke|"
+        r"decoration|accent|caret)-[a-z]+(?:-\d{2,3})?/(?:\d{1,3}|\[[\d.]+\]))(?![\w\-])")
+    for m in rx.finditer(tw):
+        seen.setdefault(m.group(1), m.start())
+    if len(seen) >= 5:
+        conf = "medium" if len(seen) >= 8 else "low"
+        ctx.emit(rule.id, min(seen.values()), conf, "%d distinct colour/opacity utilities (e.g. %s)" % (
+            len(seen), ", ".join(sorted(seen)[:4])))
+    css = ctx.css_text()
+    alphas: Dict[str, int] = {}
+    for m in re.finditer(r"(?:rgba|hsla)\(([^)]*)\)", css, re.I):
+        parts = re.split(r"[,/]", m.group(1))
+        if len(parts) >= 4:
+            alphas.setdefault(parts[-1].strip(), m.start())
+    for m in re.finditer(r"#[0-9a-fA-F]{6}([0-9a-fA-F]{2})\b", css):
+        alphas.setdefault(m.group(1).lower(), m.start())
+    if len(alphas) >= 6:
+        ctx.emit(rule.id, min(alphas.values()), "medium" if len(alphas) >= 9 else "low",
+                 "%d distinct alpha values in colours" % len(alphas))
+    hexes = {m.group(0).lower() for m in re.finditer(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b", css)}
+    if len(hexes) >= 20:
+        m = re.search(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b", css)
+        ctx.emit(rule.id, m.start() if m else 0, "low", "%d distinct hex colours in one file" % len(hexes))
+    ops = {m.group(1) for m in re.finditer(r"(?<![\w-])opacity\s*:\s*(0?\.\d+)", css)}
+    if len(ops) >= 5:
+        m = re.search(r"(?<![\w-])opacity\s*:\s*0?\.\d+", css)
+        ctx.emit(rule.id, m.start() if m else 0, "low", "%d distinct opacity values in one file" % len(ops))
+
+
+def _is_border_token(t: str) -> bool:
+    if t == "border" or re.fullmatch(r"border-(?:[1-9]|\[\d+px\])", t):
+        return True
+    return bool(re.fullmatch(
+        r"border-(?:gray|slate|zinc|neutral|stone|black|white|border|input|[a-z]+-\d{2,3}|primary|accent|muted|\[#[0-9a-fA-F]+\])(?:/\d+)?", t))
+
+
+def check_cards(ctx: Ctx, rule: Rule) -> None:
+    cards = []
+    for a, b in ctx.class_spans():
+        tokens = [t.split(":")[-1] for t in ctx.raw[a:b].split()]
+        has_border = any(_is_border_token(t) for t in tokens)
+        has_round = any(re.fullmatch(r"rounded-(?:lg|xl|2xl|3xl|\[\d+px\])|rounded", t) for t in tokens)
+        has_depth = any(re.fullmatch(r"shadow(?:-\w+)?", t) for t in tokens) or any(t.startswith("bg-") for t in tokens)
+        if has_border and has_round and has_depth:
+            cards.append(a)
+    css_cards = []
+    css = ctx.css_text()
+    for a, b, sel in ctx.blocks():
+        body = css[a:b]
+        if (re.search(r"(?<![\w-])border(?:-width)?\s*:\s*[\d.]+(?:px|rem)", body, re.I)
+                and re.search(r"border-?radius\s*:\s*(?:[89]|\d{2,})", body, re.I)
+                and re.search(r"box-?shadow\s*:", body, re.I)):
+            css_cards.append(a)
+    for group, label in ((cards, "bordered+rounded+shadowed/filled container (utility classes)"),
+                         (css_cards, "CSS rule combining border + radius + shadow (card style)")):
+        if len(group) >= 3:
+            conf = "medium" if len(group) >= 6 else "low"
+            for off in group:
+                ctx.emit(rule.id, off, conf, "%s; %d in file" % (label, len(group)))
+
+
+def check_diagrams(ctx: Ctx, rule: Rule) -> None:
+    if ctx.kind != "markup":
+        return
+    for m in re.finditer(r"<svg\b[\s\S]*?</svg>", ctx.view("markup"), re.I):
+        blob = m.group(0)
+        shapes = len(re.findall(r"<(?:rect|circle|path|line|polyline|polygon|ellipse)\b", blob))
+        texts = len(re.findall(r"<text\b", blob))
+        arrows = len(re.findall(r"marker-end|<marker\b", blob))
+        if shapes >= 20 and (texts >= 5 or arrows >= 2):
+            ctx.emit(rule.id, m.start(), "low",
+                     "inline SVG with %d shapes, %d text labels, %d connectors: possibly an over-detailed diagram" % (shapes, texts, arrows))
+    for m in re.finditer(r"class(?:Name)?\s*=\s*[\"'][^\"']*\b(?:mermaid|flowchart|architecture-diagram|schematic|process-diagram)\b",
+                         ctx.view("markup"), re.I):
+        ctx.emit(rule.id, m.start(), "low", "diagram container (mermaid/flowchart/architecture/process diagram)")
+
+
+FILLER = re.compile(
+    r"\b(?:in today'?s (?:fast-paced|digital|ever-changing)|seamless(?:ly)?|elevate your|unlock the (?:power|potential)|"
+    r"game-?chang(?:er|ing)|cutting-edge|next-level|supercharge|revolutioni[sz]e|leverage|empower(?:s|ing)?|delve|tapestry|"
+    r"navigate the (?:complexities|landscape)|world-class|best-in-class|all-in-one|effortless(?:ly)?)\b", re.I)
+STOP = set("the a an and or of to in for with on at by your our you we is are be it this that from as".split())
+
+
+def check_verbose(ctx: Ctx, rule: Rule) -> None:
+    if ctx.kind != "markup":
+        return
+    mk = ctx.view("markup")
+    for m in re.finditer(r"<p\b[^>]*>([\s\S]*?)</p>", mk, re.I):
+        txt = re.sub(r"<[^>]+>|\{[^{}]*\}", " ", m.group(1))
+        words = len(txt.split())
+        if words >= 110:
+            ctx.emit(rule.id, m.start(), "low", "very long paragraph (%d words); check for padding" % words)
+    for m in re.finditer(r"<h([1-3])\b[^>]*>([\s\S]*?)</h\1>\s*<p\b[^>]*>([\s\S]*?)</p>", mk, re.I):
+        h = {w for w in re.findall(r"[a-z']+", re.sub(r"<[^>]+>", " ", m.group(2)).lower()) if w not in STOP}
+        p = {w for w in re.findall(r"[a-z']+", re.sub(r"<[^>]+>", " ", m.group(3)).lower()) if w not in STOP}
+        if len(h) >= 3 and len(h & p) / float(len(h)) >= 0.75:
+            ctx.emit(rule.id, m.start(), "low", "paragraph restates the heading above it (%d%% word overlap)" % int(100 * len(h & p) / len(h)))
+
+
+EYEBROW_RX = re.compile(r"<(p|span|div|small|h5|h6)\b([^>]*)>\s*([^<>{}]{2,60}?)\s*</\1>\s*(?=<h[1-4]\b)", re.I)
+EYEBROW_NAME = re.compile(r"eyebrow|kicker|overline|pre-?title|super-?title|section-(?:label|tag)", re.I)
+
+
+def check_eyebrows(ctx: Ctx, rule: Rule) -> None:
+    for m in EYEBROW_RX.finditer(ctx.view("markup")):
+        attrs, text = m.group(2), m.group(3)
+        caps = bool(re.search(r"uppercase|text-transform", attrs, re.I)) or (len(text) >= 3 and text.isupper())
+        track = bool(re.search(r"tracking-(?:wide|wider|widest|\[)|letter-?spacing", attrs, re.I))
+        named = bool(EYEBROW_NAME.search(attrs))
+        small = bool(re.search(r"text-(?:xs|sm|\[1\d)|font-size|\bsmall\b", attrs, re.I))
+        if named or (caps and track):
+            ctx.emit(rule.id, m.start(), "high", "small label directly above a heading: %r" % text[:40])
+        elif caps and small:
+            ctx.emit(rule.id, m.start(), "medium", "small all-caps label directly above a heading: %r" % text[:40])
+
+
+def check_numbering(ctx: Ctx, rule: Rule) -> None:
+    found: List[Tuple[int, str]] = []
+    mk = ctx.view("markup")
+    for m in re.finditer(r">\s*(0[1-9])\s*<", mk):
+        found.append((m.start(), m.group(1)))
+    for m in re.finditer(r">\s*(0[1-9])\s*(?:[./\u2014\u2013-]|/\s*0\d)\s*[A-Za-z0-9]", mk):
+        found.append((m.start(), m.group(1)))
+    if ctx.kind != "css":
+        for m in re.finditer(r"(?:number|step|num|index|label|no)\s*:\s*[\"'](0[1-9])[\"']", ctx.raw, re.I):
+            found.append((m.start(), m.group(1)))
+    distinct = {n for _, n in found}
+    if len(distinct) >= 2:
+        conf = "high" if len(distinct) >= 3 else "medium"
+        for off, n in sorted(set(found)):
+            ctx.emit(rule.id, off, conf, "zero-padded section/step number %s (%d distinct numbers in file)" % (n, len(distinct)))
+
+
+def check_ascii(ctx: Ctx, rule: Rule) -> None:
+    if ctx.kind != "markup":
+        return
+    for m in re.finditer(r"<pre\b[^>]*>([\s\S]*?)</pre>", ctx.view("markup"), re.I):
+        body = html.unescape(re.sub(r"<[^>]+>", "", m.group(1)))
+        lines = [l for l in body.split("\n") if l.strip()]
+        if len(lines) < 4:
+            continue
+        if re.search(r"\b(?:function|const|import|def|class|return|SELECT|npm|pip|git|curl)\b|<\?php|\$ [a-z]", body):
+            continue
+        chars = [c for c in body if not c.isspace()]
+        sym = sum(1 for c in chars if not c.isalnum())
+        avg = sum(len(l) for l in lines) / float(len(lines))
+        if chars and sym / float(len(chars)) >= 0.55 and avg >= 8:
+            boxy = bool(re.search(r"[\u2500-\u259F]", body))
+            ctx.emit(rule.id, m.start(), "high" if boxy else "medium",
+                     "<pre> block made mostly of symbols (%d lines): ASCII art" % len(lines))
+
+
+MONO = re.compile(
+    r"monospace|ui-monospace|SFMono|SF Mono|Menlo|Consolas|Courier|JetBrains Mono|IBM Plex Mono|Space Mono|Geist Mono|"
+    r"Fira (?:Code|Mono)|DM Mono|Roboto Mono|Source Code Pro|Inconsolata|Martian Mono|Commit Mono", re.I)
+TEXTISH_SEL = re.compile(
+    r"(?:^|[\s,>+~])(?:html|body|:root|\*|h[1-6]|p|a|button|li|nav|label|span|small)(?![\w-])|"
+    r"\.(?:btn|button|nav|menu|label|caption|subtitle|heading|title|badge|tag|eyebrow|kicker|text|lead|hero|card)\b", re.I)
+CODEISH_SEL = re.compile(r"\b(?:code|pre|kbd|samp|tt|hljs|prism|editor|terminal|mono|codeblock|highlight)\b", re.I)
+
+
+def check_mono(ctx: Ctx, rule: Rule) -> None:
+    other = []
+    css = ctx.css_text()
+    for a, b, sel in ctx.blocks():
+        body = css[a:b]
+        m = re.search(r"font-?family\s*:\s*([^;}]*)", body, re.I)
+        if m and MONO.search(m.group(1)):
+            if CODEISH_SEL.search(sel):
+                continue
+            if TEXTISH_SEL.search(sel):
+                strong = re.search(r"(?:^|[\s,])(?:html|body|:root|\*|p)(?![\w-])", sel)
+                ctx.emit(rule.id, a, "high" if strong else "medium", "monospace font on UI text selector %r" % sel[:50])
+            else:
+                other.append(a)
+    for m in re.finditer(r"--font-(?:sans|body|base|heading|display|primary)[\w-]*\s*:\s*([^;}]*)", css, re.I):
+        if MONO.search(m.group(1)):
+            ctx.emit(rule.id, m.start(), "high", "main font variable points at a monospace font")
+    if len(other) >= 4:
+        for off in other:
+            ctx.emit(rule.id, off, "low", "monospace font on many non-code selectors (%d)" % len(other))
+    mono_tokens = [m.start() for m in TW(r"font-mono").finditer(ctx.view("tw"))]
+    if len(mono_tokens) >= 3:
+        conf = "medium" if len(mono_tokens) >= 5 else "low"
+        for off in mono_tokens:
+            ctx.emit(rule.id, off, conf, "font-mono used %d times in file" % len(mono_tokens))
+
+
+SUBTITLE_SEL = re.compile(r"sub|eyebrow|kicker|overline|label|caption|tagline|lead|heading|title|h[2-6]|small|tag|badge|meta|category|section", re.I)
+CAPS_NODE = re.compile(r"<(p|h[2-6]|span|div|small|li)\b[^>]*>\s*([^<>{}]{14,90}?)\s*</\1>", re.I)
+
+
+def check_caps(ctx: Ctx, rule: Rule) -> None:
+    css = ctx.css_text()
+    generic = []
+    for a, b, sel in ctx.blocks():
+        body = css[a:b]
+        if not re.search(r"text-?transform\s*:\s*[\"']?uppercase", body, re.I):
+            continue
+        wide = re.search(r"letter-?spacing\s*:\s*[\"']?(?:0?\.(?:[1-9]\d*)em|[2-9]px)", body, re.I)
+        if wide:
+            ctx.emit(rule.id, a, "medium", "uppercase with wide letter-spacing on %r" % sel[:50])
+        elif SUBTITLE_SEL.search(sel):
+            ctx.emit(rule.id, a, "medium", "uppercase on subtitle/label-like selector %r" % sel[:50])
+        else:
+            generic.append(a)
+    if len(generic) >= 6:
+        for off in generic:
+            ctx.emit(rule.id, off, "low", "text-transform: uppercase used in %d rules" % len(generic))
+    plain = []
+    for a, b in ctx.class_spans():
+        tokens = [t.split(":")[-1] for t in ctx.raw[a:b].split()]
+        if "uppercase" in tokens:
+            if any(re.fullmatch(r"tracking-(?:wide|wider|widest|\[0?\.\d+em\])", t) for t in tokens):
+                ctx.emit(rule.id, a, "medium", "uppercase + wide tracking utilities")
+            else:
+                plain.append(a)
+    if len(plain) >= 6:
+        for off in plain:
+            ctx.emit(rule.id, off, "low", "uppercase utility used %d times" % len(plain))
+    nodes = []
+    for m in CAPS_NODE.finditer(ctx.view("markup")):
+        t = m.group(2)
+        if len([c for c in t if c.isalpha()]) >= 10 and t == t.upper() and len(t.split()) >= 2:
+            nodes.append((m.start(), t))
+    if len(nodes) >= 2:
+        for off, t in nodes:
+            ctx.emit(rule.id, off, "medium", "copy typed in capitals: %r" % t[:40])
+
+
+HERO_SEL = re.compile(r"hero|banner|body|html|:root|section|header|main|page|landing|wrapper|container|\.bg|background|app", re.I)
+
+
+def check_gradients(ctx: Ctx, rule: Rule) -> None:
+    css = ctx.css_text()
+    for m in re.finditer(r"(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(", css, re.I):
+        if not flt_gradient_colored(m, ctx, css):
+            continue
+        blk = ctx.block_at(m.start())
+        sel = blk[2] if blk else ""
+        prop = css[max(0, m.start() - 60):m.start()]
+        is_bg = re.search(r"background(?:-image)?\s*:[^;{}]*$", prop, re.I) is not None
+        if blk and is_bg and HERO_SEL.search(sel):
+            ctx.emit(rule.id, m.start(), "high", "gradient used as a page/section/hero background (%s)" % sel[:40])
+        else:
+            ctx.emit(rule.id, m.start(), "medium", "colour gradient")
+
+
+def check_cream(ctx: Ctx, rule: Rule) -> None:
+    hits = []
+    for view in (ctx.css_text(), ctx.view("tw")):
+        for m in COLOR_RX.finditer(view):
+            if not is_cream(m.group(0)):
+                continue
+            ls = view.rfind("\n", 0, m.start()) + 1
+            pre = view[ls:m.start()].lower()
+            if re.search(r"background|bg-|\bbg\b|surface|canvas|paper|--bg|body|page|cream|ivory|parchment|beige", pre):
+                hits.append((m.start(), m.group(0)))
+    if hits:
+        conf = "high" if len(hits) >= 3 else "medium"
+        for off, col in hits:
+            ctx.emit(rule.id, off, conf, "cream/ivory/parchment background colour %s" % col)
+
+
+def check_pulse_dot(ctx: Ctx, rule: Rule) -> None:
+    css = ctx.css_text()
+    for a, b, sel in ctx.blocks():
+        body = css[a:b]
+        if not re.search(r"animation(?:-name)?\s*:[^;]*(?:pulse|ping|beacon|blink|breathe)", body, re.I):
+            continue
+        greenish = any(is_green(c.group(0)) for c in COLOR_RX.finditer(body)) or re.search(
+            r"\b(?:green|limegreen|lime|seagreen|mediumseagreen)\b|var\(--[\w-]*(?:green|success|online|live|ok)[\w-]*\)", body, re.I)
+        dotlike = re.search(r"border-?radius\s*:\s*(?:50%|9{3,}px|100%)", body, re.I) or re.search(r"pulse-?dot|status-?dot|live-?dot|online|dot", sel, re.I)
+        if greenish and dotlike:
+            ctx.emit(rule.id, a, "high", "pulsing green dot (%s)" % sel[:40])
+        elif dotlike:
+            ctx.emit(rule.id, a, "medium", "pulsing dot (%s)" % sel[:40])
+    for a, b in ctx.class_spans():
+        tokens = [t.split(":")[-1] for t in ctx.raw[a:b].split()]
+        if not any(t in ("animate-ping", "animate-pulse") for t in tokens):
+            continue
+        rounded = "rounded-full" in tokens
+        green = any(re.match(r"bg-(?:green|emerald|lime|teal)-\d", t) for t in tokens)
+        small = any(re.fullmatch(r"(?:w|h|size)-(?:1|1\.5|2|2\.5|3|4|\[\d+px\])", t) for t in tokens)
+        if rounded and green:
+            ctx.emit(rule.id, a, "high", "pulsing green dot (animate-ping/pulse + green + rounded-full)")
+        elif "animate-ping" in tokens or (rounded and small):
+            ctx.emit(rule.id, a, "medium", "pulsing status dot")
+
+
+def check_glow(ctx: Ctx, rule: Rule) -> None:
+    css = ctx.css_text()
+    for a, b, sel in ctx.blocks():
+        body = css[a:b]
+        m = re.search(r"(?<![\w-])filter\s*:\s*blur\(\s*(\d+)px", body, re.I)
+        if m and int(m.group(1)) >= 40:
+            orb = re.search(r"position\s*:\s*(?:absolute|fixed)", body, re.I) and re.search(
+                r"border-?radius\s*:\s*(?:50%|9{3,}px)|background", body, re.I)
+            ctx.emit(rule.id, a, "high" if orb else "medium", "large blur(%spx) element: glow/aura behind content (%s)" % (m.group(1), sel[:40]))
+        m = re.search(r"box-?shadow\s*:[^;}]*?\b0\s+0\s+(\d+)px(?:\s+-?\d+px)?\s+(?:rgba?\(|hsla?\(|#|var\()", body, re.I)
+        if m and int(m.group(1)) >= 40:
+            ctx.emit(rule.id, a, "medium", "wide coloured box-shadow glow (%spx) on %s" % (m.group(1), sel[:40]))
+        if re.search(r"(?:^|[\s.#])[\w-]*(?:glow|aurora|orb|blob|halo|spotlight)[\w-]*", sel, re.I) and re.search(r"gradient|blur|box-?shadow", body, re.I):
+            ctx.emit(rule.id, a, "medium", "glow/aurora/orb/blob decoration selector %r" % sel[:40])
+    for a, b in ctx.class_spans():
+        tokens = [t.split(":")[-1] for t in ctx.raw[a:b].split()]
+        blur = any(re.fullmatch(r"blur-(?:xl|2xl|3xl|\[(?:[4-9]\d|\d{3,})px\])", t) for t in tokens)
+        pos = any(t in ("absolute", "fixed") for t in tokens)
+        colored = any(re.match(r"bg-(?:[a-z]+-\d{2,3}|\[#[0-9a-fA-F]+\]|gradient|linear|radial)", t) for t in tokens)
+        if blur and pos and colored:
+            ctx.emit(rule.id, a, "high", "absolutely positioned coloured blob with heavy blur (glow behind content)")
+        elif blur:
+            ctx.emit(rule.id, a, "medium", "heavy blur utility (blur-xl or larger)")
+
+
+GRIDISH = re.compile(
+    r"(?<![\w-])(?:(?:[\w-]+:)*grid-cols-[34]|(?:feature|benefit|service|value|pillar|why|highlight)s?[\w-]*(?:grid|cards|list|row|items)|"
+    r"(?:grid|cards)[\w-]*(?:feature|benefit)s?|three-col|features?-grid|cards?-grid)(?![\w])", re.I)
+ICON_HINT = re.compile(
+    r"<svg\b|<i\b|<img\b[^>]*icon|[\U0001F300-\U0001FAFF\u2600-\u27BF]|<(?:\w*Icon|Lucide\w+|Fa[A-Z]\w+|Hi[A-Z]\w+)\b|data-lucide|"
+    r"class(?:Name)?\s*=\s*[\"'][^\"']*(?:icon|\bfa-|\bbi-)", re.I)
+
+
+def check_icon_cards(ctx: Ctx, rule: Rule) -> None:
+    if ctx.kind == "markup":
+        mk = ctx.view("markup")
+        for m in re.finditer(r"<(div|ul|section|ol)\b([^>]*)>", mk, re.I):
+            if not GRIDISH.search(m.group(2)):
+                continue
+            tag = m.group(1).lower()
+            depth, end = 1, -1
+            for t in re.finditer(r"<(/?)%s\b[^>]*>" % tag, mk[m.end():m.end() + 14000], re.I):
+                depth += -1 if t.group(1) else 1
+                if depth == 0:
+                    end = m.end() + t.start()
+                    break
+            if end < 0:
+                continue
+            body = mk[m.end():end]
+            heads = len(re.findall(r"<h[2-5]\b", body, re.I))
+            icons = len(ICON_HINT.findall(body))
+            paras = len(re.findall(r"<p\b", body, re.I))
+            if 3 <= heads <= 6 and icons >= 3 and paras >= 3:
+                ctx.emit(rule.id, m.start(), "medium" if heads == 3 else "low", "grid of %d icon + heading + text cards" % heads)
+    if ctx.ext in SCRIPTY:
+        scr = ctx.raw
+        icons = len(re.findall(r"\bicon\s*:", scr))
+        titles = len(re.findall(r"\b(?:title|heading)\s*:", scr))
+        descs = len(re.findall(r"\b(?:description|text|body|desc)\s*:", scr))
+        if 3 <= icons <= 6 and titles >= icons and descs >= icons:
+            m = re.search(r"\bicon\s*:", scr)
+            ctx.emit(rule.id, m.start() if m else 0, "low", "data array of %d {icon, title, description} items: likely an icon-card row" % icons)
+
+
+ABBR = {"mr", "mrs", "ms", "dr", "st", "vs", "inc", "ltd", "no", "fig", "etc"}
+
+
+def check_two_word(ctx: Ctx, rule: Rule) -> None:
+    hits: List[Tuple[int, str]] = []
+    for m in re.finditer(r">([^<>{}]+)<", ctx.view("markup")):
+        text = m.group(1)
+        for s in re.split(r"(?<=[.!?])\s+", text.strip()):
+            words = s.rstrip(".!?").split()
+            if (len(words) == 2 and s[-1] in ".!" and words[0][:1].isupper()
+                    and all(re.fullmatch(r"[A-Za-z][A-Za-z'\u2019-]*", w) for w in words)
+                    and words[0].lower() not in ABBR):
+                hits.append((m.start(1) + max(0, text.find(s)), s))
+    for m in re.finditer(r"(?<=[\"'`])[A-Z][A-Za-z'\u2019-]*\s[A-Za-z][A-Za-z'\u2019-]*[.!](?=[\"'`])", ctx.view("strings") or ""):
+        hits.append((m.start(), m.group(0)))
+    if hits:
+        conf = "medium" if len(hits) >= 3 else "low"
+        for off, s in hits:
+            ctx.emit(rule.id, off, conf, "two-word sentence %r (%d in file)" % (s[:30], len(hits)))
+
+
+HEAD_RX = re.compile(r"<h([1-3])\b[^>]*>([\s\S]*?)</h\1\s*>", re.I)
+TITLE_ABBR = re.compile(r"\b(?:Inc|Ltd|Co|Corp|Dr|Mr|Ms|St|vs|etc|No)\.$")
+
+
+def check_heading_periods(ctx: Ctx, rule: Rule) -> None:
+    mk = ctx.view("markup")
+    for m in HEAD_RX.finditer(mk):
+        inner = re.sub(r"\{\{[\s\S]*?\}\}|\{[^{}]*\}|<\?[\s\S]*?\?>|<%[\s\S]*?%>|<[^>]+>", "", m.group(2))
+        t = " ".join(html.unescape(inner).split())
+        if len(t) >= 3 and t.endswith(".") and not t.endswith("..") and not TITLE_ABBR.search(t):
+            ctx.emit(rule.id, m.start(), "high" if m.group(1) in "12" else "medium", "h%s ends with a period: %r" % (m.group(1), t[-40:]))
+    for m in re.finditer(r"<title\b[^>]*>([^<{]*)</title>", mk, re.I):
+        t = m.group(1).strip()
+        if len(t) >= 3 and t.endswith(".") and not t.endswith(".."):
+            ctx.emit(rule.id, m.start(), "medium", "<title> ends with a period: %r" % t[-40:])
+    big = (r"<(p|div|span)\b[^>]*class(?:Name)?\s*=\s*[\"'][^\"']*(?:text-(?:[4-9])xl|font-display|hero-title|headline|display-\d)"
+           r"[^\"']*[\"'][^>]*>\s*([^<>{}]{3,100}\.)\s*</\1>")
+    for m in re.finditer(big, mk, re.I):
+        ctx.emit(rule.id, m.start(), "medium", "heading-styled text ends with a period: %r" % m.group(2)[-40:])
+
+
+def check_scroll_reveal(ctx: Ctx, rule: Rule) -> None:
+    scr = ctx.view("script")
+    for m in re.finditer(r"IntersectionObserver", scr or ""):
+        seg = scr[m.start():m.start() + 1500]
+        if re.search(r"classList\.(?:add|toggle)\(\s*[\"'][\w-]*(?:visible|show|in-view|inview|animate|active|revealed?|fade|appear)|style\.opacity|isIntersecting", seg):
+            ctx.emit(rule.id, m.start(), "high" if re.search(r"classList|style\.opacity", seg) else "medium",
+                     "IntersectionObserver toggling visibility classes/opacity (scroll reveal)")
+        else:
+            ctx.emit(rule.id, m.start(), "low", "IntersectionObserver in use; confirm it is not a scroll-reveal effect")
+    for a, b in ctx.class_spans():
+        base = [t for t in ctx.raw[a:b].split() if ":" not in t]
+        if "opacity-0" in base and any(re.match(r"(?:translate-y-|translate-x-|scale-9|blur-sm|transition|duration-)", t) for t in base):
+            ctx.emit(rule.id, a, "medium", "opacity-0 entrance state with transform/transition utilities (reveal-on-scroll pattern)")
+
+
+# --------------------------------------------------------------------------
+# RULES: edit this table to tune or extend the audit
+# --------------------------------------------------------------------------
+# Rule(id, name, group, severity, avoid, instead, pats=[P(scope, regex, confidence, message, ...)], check=fn)
+# scopes: css (CSS incl. <style>, style="", CSS-in-JS) | tw (class attribute values, @apply, clsx/cn calls)
+#         text (visible copy of templates) | copy (text + string literals in JS/JSX/Vue/...) | markup (HTML/JSX w/o comments,
+#         scripts, styles) | script (JS) | raw (whole file)
+
+ICON_ARROW = (r"[\u2192\u27F6\u2794\u279C\u2197\u2198\u279D\u00BB\u203A\u25B6\u25B8]|Arrow(?:Right|UpRight|Up-Right)|arrow-(?:right|up-right)|"
+              r"ChevronRight|chevron-right|MoveRight|arrow_forward|FaArrow|BsArrow|HiArrow|IconArrow|bi-arrow|fa-arrow")
+
+RULES: List[Rule] = [
+    # ---- Typography ----------------------------------------------------
+    Rule("SLOP-01", "Tags / pills", "Typography", "medium",
+         "Do not wrap labels, categories or statuses in pill/chip/badge components.",
+         "Use plain sentence-case text; keep one badge style only where the value is operational (e.g. status).",
+         [P("css", r"\.(?:badge|pill|chip|tag)s?\b[^{;]*\{", "low", "badge/pill/chip/tag component styles")],
+         check_pills, heuristic=True),
+    Rule("SLOP-03", "Excessive italics", "Typography", "low",
+         "Do not italicize body copy, blurbs or pull-quotes as decoration.",
+         "Use regular weight; reserve italics for a genuine quotation or a title of a work.",
+         [P("css", r"font-?style[\"']?\s*:\s*[\"']?italic", "low", "font-style: italic", min_count=3),
+          P("tw", TW(r"italic"), "low", "italic utility", min_count=3),
+          P("markup", r"<(?:em|i)\b(?![^>]*(?:class|className)\s*=\s*[\"'][^\"']*(?:\bfa\b|\bfa-|\bfas\b|\bfar\b|\bfab\b|\bbi\b|\bbi-|icon|material|lucide|\bri-|\bti-))[^>]*>",
+            "low", "<em>/<i> used many times", min_count=6)]),
+    Rule("SLOP-04", "One italic word in the headline", "Typography", "high",
+         "Do not italicize a single word or phrase inside a heading for emphasis.",
+         "Set the whole heading in one style; emphasize with weight or rewrite the line.",
+         [P("markup", r"<h([1-3])\b[^>]*>(?:(?!</h\1>)[\s\S]){0,300}?<(?:em|i)\b(?![^>]*(?:fa|bi|icon|material|lucide))", "high",
+            "emphasis tag (<em>/<i>) inside a heading"),
+          P("markup", r"<h([1-3])\b[^>]*>(?:(?!</h\1>)[\s\S]){0,300}?<(?:span|mark|b|strong)\b[^>]*(?:\bitalic\b|font-?style\s*:\s*italic)", "high",
+            "italic span inside a heading"),
+          P("css", r"\bh[1-6]\s+(?:em|i)\b[^{}]*\{[^{}]*font-?style\s*:\s*italic", "medium", "CSS italicizes <em>/<i> inside headings"),
+          P("css", r"\.(?:hero|title|headline|heading)[\w-]*\s+(?:em|i)\b[^{}]*\{", "medium", "CSS styles <em>/<i> inside a title class")]),
+    Rule("SLOP-05", "Instrument Serif", "Typography", "high",
+         "Do not use Instrument Serif (or a lookalike trend serif) as the heading face.",
+         "Pick a body and a heading face that fit the brand instead of the current AI default.",
+         [P("raw", r"Instrument[\s+_-]?Serif", "high", "Instrument Serif font referenced"),
+          P("raw", r"Instrument[\s+_-]?Sans", "low", "Instrument Sans (same trend pairing) referenced")]),
+    Rule("SLOP-06", "Negative letter-spacing", "Typography", "medium",
+         "Do not tighten tracking on headings or big numerals.",
+         "Use letter-spacing: 0 or slightly positive tracking; never tighten display type.",
+         [P("css", r"letter-?spacing[\"']?\s*:\s*[\"']?\s*(-\s*\d*\.?\d+)\s*(em|px|rem)?", "high", "negative letter-spacing", flt=flt_letter_spacing),
+          P("css", r"--[\w-]*tracking[\w-]*\s*:\s*-\s*[\d.]", "medium", "negative tracking custom property"),
+          P("tw", TW(r"tracking-(?:tight|tighter)"), "medium", "tracking-tight/tighter (negative in default Tailwind; verify the theme)"),
+          P("tw", TW(r"tracking-\[-[\d.]+(?:em|px|rem)\]"), "high", "arbitrary negative tracking utility")]),
+    Rule("SLOP-19", "Excessive mono fonts", "Typography", "medium",
+         "Do not set UI copy, headings or labels in a monospace font.",
+         "Use a proportional face for interface text; keep mono for real code or tabular identifiers.",
+         [], check_mono),
+    Rule("SLOP-20", "ALL CAPS subtitles", "Typography", "medium",
+         "Do not set subtitles, section labels or supporting lines in all caps.",
+         "Use sentence case; if a tiny badge must be caps keep it short and never use caps for subtitles.",
+         [], check_caps),
+    Rule("SLOP-22", "Periods in titles", "Typography", "low",
+         "Do not end headings or display titles with a period.",
+         "Write titles as labels; if a line needs a full stop it is body text, not a title.",
+         [], check_heading_periods),
+
+    # ---- Layout & containers ---------------------------------------------
+    Rule("SLOP-02", "Pills above the headline", "Layout & containers", "high",
+         "Do not place a pill, chip or badge directly above the page or section headline.",
+         "Start with the heading; put any needed action or label in the intro paragraph or button row.",
+         [P("markup", r"<(span|div|p|a|button)\b[^>]*(?<![\w-])(?:rounded-full|pill|badge|chip|tag)(?![\w])[^>]*>(?:(?!</\1>)[\s\S]){1,200}</\1>(?:\s*</(?:div|span|p|a|button)>)?\s*<h[12]\b",
+            "high", "pill/badge/chip element directly above an h1/h2"),
+          P("markup", r"<(Badge|Pill|Chip|Tag)\b[^>]*>[\s\S]{1,200}?</\1>\s*<h[12]\b", "high", "Badge/Pill/Chip component directly above an h1/h2", flags=0)]),
+    Rule("SLOP-07", "Over-the-top detailed UI", "Layout & containers", "medium",
+         "Do not decorate pages with miniature fake interfaces (device frames, mock toolbars, nested cards, status dots).",
+         "Show one real screenshot or one simple product surface; keep detail for the working app.",
+         [], check_mock_ui, heuristic=True),
+    Rule("SLOP-08", "Overusing dividers", "Layout & containers", "low",
+         "Do not separate every block, step or list item with a rule.",
+         "Separate with spacing; keep a single rule only where two major regions would collide.",
+         [P("markup", r"<hr\b", "low", "<hr> divider", min_count=4),
+          P("markup", r"<(?:Separator|Divider|Hr)\b", "low", "Separator/Divider component", min_count=3, flags=0),
+          P("tw", TW(r"divide-[xy](?:-\d+)?"), "low", "divide-x/y utility", min_count=2),
+          P("tw", TW(r"border-[tb](?:-\d+)?"), "low", "many border-t/border-b rules", min_count=6),
+          P("tw", TW(r"h-px"), "low", "h-px hairline rules", min_count=3),
+          P("css", r"border-(?:top|bottom)\s*:\s*\d+(?:\.\d+)?px\s+(?:solid|dashed|dotted)", "low", "many 1px top/bottom borders", min_count=6),
+          P("css", r"\.(?:divider|separator|hairline)\b[^{;]*\{", "low", "divider component styles")],
+         heuristic=True),
+    Rule("SLOP-10", "Containers with borders / everything in a card", "Layout & containers", "medium",
+         "Do not put every section, feature or paragraph in a bordered or shadowed card.",
+         "Let the page background carry content; card only clickable or truly distinct items and prefer spacing over strokes.",
+         [], check_cards, heuristic=True),
+    Rule("SLOP-11", "Overly detailed diagrams", "Layout & containers", "low",
+         "Do not ship ornate illustration-like diagrams where a sentence would do.",
+         "Use a short sentence, a numbered list or a plain diagram with a few shapes.",
+         [], check_diagrams, heuristic=True),
+    Rule("SLOP-13", "Code breadcrumbs", "Layout & containers", "medium",
+         "Do not style nav crumbs or kickers as a code path or terminal prompt.",
+         "Use ordinary page titles with a simple chevron, or no breadcrumb; do not fake a repository path.",
+         [P("markup", r">\s*(?://\s?[A-Za-z]|~/|\$\s[a-z])[^<>{}\n]{1,60}<", "medium", "label styled like a code comment, home path or shell prompt"),
+          P("copy", r"(?<![\w/])~/[\w.\-]+(?:/[\w.\-]+)*", "medium", "home-directory style path (~/...) in visible copy"),
+          P("copy", r"\b(?:src|app|components|pages|lib)/[\w.\-\[\]]+(?:/[\w.\-\[\]]+)*\.(?:tsx?|jsx?|py|rs|go|vue|svelte|css)\b", "low", "source file path shown as visible copy"),
+          P("markup", r"class(?:Name)?\s*=\s*[\"'][^\"']*\b(?:breadcrumbs?|crumbs?)\b[^\"']*\bfont-mono\b|class(?:Name)?\s*=\s*[\"'][^\"']*\bfont-mono\b[^\"']*\b(?:breadcrumbs?|crumbs?)\b",
+            "medium", "breadcrumb set in a monospace font")]),
+    Rule("SLOP-14", "Section numbering", "Layout & containers", "medium",
+         "Do not number marketing sections or steps 01, 02, 03 as decoration.",
+         "Use a plain <ol> if order matters (no styled zero-padded numerals); otherwise do not number.",
+         [P("css", r"decimal-leading-zero", "medium", "zero-padded counters via CSS")], check_numbering),
+    Rule("SLOP-15", "Overused eyebrows", "Layout & containers", "high",
+         "Do not put a small uppercase label above every heading.",
+         "Let the heading stand alone; add a kicker only when it carries information the heading lacks.",
+         [P("css", r"\.[\w-]*(?:eyebrow|kicker|overline|pretitle|pre-title|supertitle|super-title|section-label|section-tag)[\w-]*\s*[{,.:\s]", "medium", "eyebrow/kicker/overline style"),
+          P("tw", re.compile(r"(?<![\w-])(?:eyebrow|kicker|overline|pretitle|pre-title|supertitle|super-title|section-label|section-tag)[\w-]*", re.I),
+            "medium", "eyebrow/kicker class")],
+         check_eyebrows),
+    Rule("SLOP-18", "Squircles", "Layout & containers", "low",
+         "Do not use squircle/superellipse corners or oversized radii on every card as a default look.",
+         "Use a modest, consistent radius (a few px to 0.5rem) or sharp corners; reserve full rounding for pills and avatars.",
+         [P("css", r"corner-?shape[\"']?\s*:\s*[\"']?(?:squircle|superellipse)", "high", "corner-shape squircle/superellipse"),
+          P("raw", r"squircle|superellipse|figma-squircle|smooth-corners", "medium", "squircle / superellipse reference"),
+          P("css", r"border-?radius[\"']?\s*:\s*[\"']?\s*(\d+(?:\.\d+)?)(px|rem)\b", "low", "large corner radius on many elements", min_count=4, flt=flt_radius_large),
+          P("tw", TW(r"rounded-(?:2xl|3xl|\[(?:2\d|3\d|4\d)px\])"), "low", "very rounded utility on many elements", min_count=4)],
+         heuristic=True),
+    Rule("SLOP-31", "Three icon cards in a row", "Layout & containers", "medium",
+         "Do not build a feature row of three (or four) icon-plus-heading-plus-sentence cards.",
+         "Write the features as a list, or lead with one feature and a real image.",
+         [], check_icon_cards, heuristic=True),
+
+    # ---- Color & effects --------------------------------------------------
+    Rule("SLOP-09", "Lots of color shades and opacities", "Color & effects", "low",
+         "Do not build the palette from many tints, shades and alpha variants of the same hues.",
+         "Use one brand colour, one neutral, one accent and a small fixed set of opacities.",
+         [], check_opacities, heuristic=True),
+    Rule("SLOP-16", "Dithering", "Color & effects", "low",
+         "Do not use dither, bitmap or stipple textures as decoration.",
+         "Use a flat colour; if texture is needed keep it photographic, not stylized dither.",
+         [P("raw", r"dither(?:ed|ing|s)?\b|dither[-_]", "high", "dither reference (class, file name or library)"),
+          P("css", r"image-?rendering\s*:\s*(?:pixelated|crisp-edges)", "medium", "pixelated image-rendering"),
+          P("raw", r"\bhalftone\b|\bbayer(?:-?matrix)?\b|\bstipple\b", "low", "halftone/bayer/stipple reference"),
+          P("raw", r"feComponentTransfer[\s\S]{0,300}?type\s*=\s*[\"']discrete[\"']", "medium", "SVG discrete-transfer filter (dither effect)")]),
+    Rule("SLOP-21", "Gradient backgrounds", "Color & effects", "medium",
+         "Do not fill page or hero backgrounds with gradients.",
+         "Use a flat background colour; for depth use photography or a single solid overlay.",
+         [P("tw", TW(r"bg-(?:gradient-to-\w+|linear-to-\w+|linear-\[[^\]]+\]|radial[\w\-\[\]\(\),.%]*|conic[\w\-\[\]\(\)]*)"), "medium", "gradient background utility"),
+          P("tw", TW(r"bg-clip-text"), "medium", "gradient text (bg-clip-text)"),
+          P("css", r"(?:-webkit-)?background-clip\s*:\s*text", "medium", "background-clip: text (gradient text)")],
+         check_gradients),
+    Rule("SLOP-25", "Cream backgrounds", "Color & effects", "medium",
+         "Do not default the page to a cream, ivory, parchment or warm off-white canvas.",
+         "Use white or a cool neutral unless warm paper is an explicit documented brand colour.",
+         [P("css", r"--[\w-]*(?:cream|ivory|parchment|beige|eggshell)[\w-]*\s*:", "medium", "cream/ivory/parchment colour token"),
+          P("tw", TW(r"bg-(?:cream|ivory|parchment|beige|eggshell|linen|warm-white|off-white|paper)[\w\-/]*"), "medium", "cream-named background utility"),
+          P("tw", TW(r"bg-(?:amber|orange|yellow)-50(?:/\d+)?"), "medium", "amber/orange/yellow-50 (cream) background"),
+          P("tw", TW(r"bg-stone-(?:50|100)(?:/\d+)?"), "low", "warm stone-50/100 background"),
+          P("script", r"\b(?:cream|ivory|parchment|beige|eggshell)\b[\"']?\s*:\s*[\"']#", "medium", "cream colour in theme config", kinds=("script",))],
+         check_cream),
+    Rule("SLOP-29", "Blurry glows behind the hero", "Color & effects", "high",
+         "Do not place a blurred coloured glow, aura or orb behind hero text or imagery.",
+         "Set type on the photograph or a flat panel; no coloured haze.",
+         [P("tw", TW(r"(?:drop-)?shadow-\[0_0_(?:[4-9]\d|\d{3,})px[^\]]*\]"), "medium", "wide arbitrary glow shadow"),
+          P("tw", re.compile(r"(?<![\w-])[\w-]*(?:aurora|hero-glow|glow-blob|bg-glow|blur-blob|orb)[\w-]*", re.I), "low", "glow/aurora/orb class name")],
+         check_glow),
+    Rule("SLOP-30", "Colored left borders", "Color & effects", "high",
+         "Do not accent quotes, cards or callouts with a coloured left border.",
+         "Use spacing, typography or a quotation mark; if framed, use a full neutral border or none.",
+         [P("css", r"border-?(?:left|inline-start)[\"']?\s*:\s*[\"']?\s*(?:[2-9]|\d{2,})(?:\.\d+)?px\s+solid\s*", "medium", "thick solid left border", flt=flt_solid_border),
+          P("css", r"border-(?:left|inline-start)-width\s*:\s*(?:[3-9]|\d{2,})px", "low", "thick left border width"),
+          P("tw", TW(r"border-l-(?:[2-9]|\d{2,}|\[\d+px\])"), "medium", "border-l-2+ accent utility"),
+          P("tw", TW(r"border-l-(?:[a-z]+-\d{2,3}|primary|accent|brand)(?:/\d+)?"), "high", "coloured left border utility")]),
+
+    # ---- Iconography & decoration -------------------------------------------
+    Rule("SLOP-17", "ASCII images", "Iconography & decoration", "medium",
+         "Do not draw pictures, logos or heroes with ASCII or box-drawing characters.",
+         "Use a real image or SVG, or none; mono text is for code.",
+         [P("raw", r"ascii[-_ ]?(?:art|banner|logo|image)|figlet|asciify", "medium", "ASCII art reference"),
+          P("raw", r"[\u2500-\u257F]{6,}|[\u2580-\u259F\u2588\u2593\u2592\u2591]{4,}", "medium", "run of box-drawing/block characters")],
+         check_ascii),
+    Rule("SLOP-24", "Little dots between words (·)", "Iconography & decoration", "medium",
+         "Do not join words, meta or labels with a middle dot, bullet or similar separator.",
+         "Use a comma, an en dash, a new line or a plain sentence.",
+         [P("copy", r"(?<=\S)[ \t\u00a0]+[\u00b7\u2022\u2219\u22c5\u2027][ \t\u00a0]+(?=\S)", "medium", "middle-dot/bullet separator between words", min_count=2),
+          P("markup", r"\s(?:&middot;|&bull;|&#183;|&#8226;|&#x[bB]7;|&centerdot;)\s", "medium", "middle-dot entity separator between words", min_count=2),
+          P("css", r"content\s*:\s*[\"']\s*(?:[\u00b7\u2022]|\\0*b7|\\2022)\s*[\"']", "medium", "CSS-generated dot separator")]),
+    Rule("SLOP-26", "Sparkle icons", "Iconography & decoration", "high",
+         "Do not use sparkle, star-burst or magic-wand icons as decoration or as an 'AI' affordance.",
+         "Use no icon, or a literal icon for the action (search, add, settings).",
+         [P("raw", "[\u2726\u2727\u2728\u22c6\u2b52\u2b51\u2734\u2736\U0001F31F\U0001F4AB]", "high", "sparkle glyph/emoji"),
+          P("raw", r"<(?:Sparkles?|SparklesIcon|HiSparkles|IoSparkles|BsStars|PiSparkle\w*|TbSparkles|LuSparkles|RiSparkling\w*|FaMagic|FaWandMagicSparkles|Wand2|WandSparkles)\b", "high", "sparkle icon component", flags=0),
+          P("raw", r"import\s*\{[^}]*\b(?:Sparkles?|SparklesIcon|HiSparkles|IoSparkles|BsStars|PiSparkle\w*|TbSparkles|LuSparkles|WandSparkles|Wand2)\b[^}]*\}\s*from", "high", "sparkle icon import", flags=0),
+          P("raw", r"lucide-sparkles|sparkles?-icon|icon-sparkles?|i-lucide-sparkles|ph-sparkle|bi-stars|fa-wand-magic-sparkles|fa-magic\b|fa-sparkles|data-lucide=[\"']sparkles|name=[\"']sparkles|sparkles?\.svg", "high", "sparkle icon name/class/file"),
+          P("css", r"@keyframes\s+(?:sparkle|twinkle)|\.sparkles?\b[^{;]*\{", "low", "sparkle/twinkle styles")]),
+    Rule("SLOP-28", "Pulsing green dots", "Iconography & decoration", "high",
+         "Do not show a pulsing or decorative green status dot.",
+         "If a status is real use a static label ('Live', 'Online'); if not, omit the dot.",
+         [P("css", r"@keyframes\s+[\w-]*(?:pulse|ping|beacon|blink)[\w-]*", "low", "pulse/ping keyframes (check whether they animate a status dot)"),
+          P("css", r"\.[\w-]*(?:pulse-?dot|dot-?pulse|live-?dot|status-?dot|online-?dot|pulsing)[\w-]*\s*[{,]", "medium", "pulsing/status dot class")],
+         check_pulse_dot),
+    Rule("SLOP-23", "Arrows on every button", "Iconography & decoration", "medium",
+         "Do not add an arrow to every button or call to action.",
+         "Use an arrow only on a genuine continue/next control; primary actions are a verb with no arrow.",
+         [P("markup", r"<(button|a)\b[^>]*>(?:(?!</\1>)[\s\S]){0,400}?(?:" + ICON_ARROW + r")", "medium", "button/link with an arrow glyph or icon", min_count=3, flags=0),
+          P("css", r"content\s*:\s*[\"'](?:\u2192|\u2197|\u203a|\u00bb|\\2192|\\2197|\\203a)[\"']", "medium", "CSS-generated arrow on a control")]),
+
+    # ---- Motion ---------------------------------------------------------------
+    Rule("SLOP-35", "Sections fading in on scroll", "Motion", "high",
+         "Do not fade, slide or stagger sections into view on scroll.",
+         "Render sections visible; keep motion user-triggered (hover/toggle) or one functional animation.",
+         [P("raw", r"data-aos|AOS\.init|from\s+[\"']aos[\"']|aos\.css|aos@|whileInView|useInView|ScrollReveal|scrollreveal|new\s+WOW\b|wow\.(?:min\.)?js|"
+                   r"\bsr\.reveal|scrollmagic|sal\.js", "high", "scroll-reveal library or prop (AOS, whileInView, ScrollReveal, WOW, ...)", flags=0),
+          P("raw", r"animation-timeline\s*:\s*view|scroll-timeline|@vueuse/motion|v-motion|svelte-inview|use:inview|x-intersect|waypoints?\b|ScrollTrigger", "medium", "scroll-driven animation hook"),
+          P("css", r"\.(?:reveal|fade-in|fade-up|fade-in-up|animate-on-scroll|scroll-reveal|js-reveal|sr-reveal)\b[^{}]*\{[^{}]*opacity\s*:\s*0", "high", "CSS class hides content until revealed"),
+          P("tw", TW(r"animate-(?:fade-in|fade-up|fade-in-up|slide-up)|fade-in-\d+"), "medium", "entrance animation utility"),
+          P("tw", re.compile(r"(?<![\w-])(?:reveal|fade-up|fade-in-up|animate-on-scroll|scroll-reveal|js-reveal)(?![\w-])"), "medium", "reveal/fade-up class"),
+          P("markup", r"initial=\{\{[^}]*opacity:\s*0", "medium", "motion component starting at opacity 0 (entrance animation)")],
+         check_scroll_reveal),
+
+    # ---- Copy -------------------------------------------------------------------
+    Rule("SLOP-12", "Verbose, redundant text", "Copy", "low",
+         "Do not restate the heading in the paragraph or stack kicker, heading, tagline and body that say the same thing.",
+         "One heading, one sentence; move long help or FAQ to its own page.",
+         [P("copy", FILLER, "low", "AI-style filler phrase", min_count=3)],
+         check_verbose, heuristic=True),
+    Rule("SLOP-27", "The word \"quiet\"", "Copy", "medium",
+         "Do not use \"quiet\" (or vibe synonyms) in UI copy.",
+         "Describe the product concretely; if you mean less visual noise, fix the design.",
+         [P("copy", r"\bquiet(?:ly|ness|er|est|ude)?\b", "high", "the word 'quiet'"),
+          P("copy", r"\b(?:hushed|understated)\b", "low", "vibe word (hushed/understated)"),
+          P("markup", r"(?:alt|title|aria-label|placeholder|content)\s*=\s*\"[^\"]*\bquiet\w*\b", "high", "the word 'quiet' in an attribute")]),
+    Rule("SLOP-32", "The word \"real\"", "Copy", "medium",
+         "Do not use \"real\", \"really\" or \"truly\" as intensifiers or authenticity signals.",
+         "Delete the intensifier or name the specific fact.",
+         [P("copy", r"\breal(?:ly)?\b", "medium", "the word 'real'/'really'", flt=flt_real),
+          P("copy", r"\b(?:truly|genuine(?:ly)?|authentic(?:ally)?)\b", "low", "authenticity filler (truly/genuine/authentic)")]),
+    Rule("SLOP-33", "Made-up stats", "Copy", "medium",
+         "Do not publish impressive numbers that are unsourced, rounded for effect or invented.",
+         "Use only figures you can source; put the source and as-of date next to the number, or omit it.",
+         [P("copy", r"(?<![\w.#$/-])\d{1,3}(?:\.\d+)?\s?[x\u00d7](?![\w])", "medium", "'Nx' multiplier claim without a nearby source", flt=flt_stat),
+          P("copy", r"(?<![\w.#$/-])\d{2,3}(?:\.\d+)?\s?%", "low", "percentage claim without a nearby source", flt=flt_percent),
+          P("copy", r"(?<![\w.#$/-])\d{1,3}(?:,\d{3})*\+(?![\w])", "medium", "'N+' count claim without a nearby source", flt=flt_stat),
+          P("copy", r"(?<![\w.#$/-])\d+(?:\.\d+)?[kKM]\+(?![\w])|(?<![\w.#$/-])\d+(?:\.\d+)?[kKM]\s+(?:users|customers|downloads|stars|teams)\b", "medium", "'10k+' style count without a nearby source", flt=flt_stat),
+          P("copy", r"(?<![\w/])24\s?/\s?7(?![\w/])", "medium", "24/7 claim without a nearby source", flt=flt_stat),
+          P("copy", r"\d[\d,.]*\+?\s+(?:million|billion)\b|\d[\d,]*\+?\s+(?:happy\s+)?(?:customers|users|clients|downloads|companies|businesses|teams|developers|members|brands|creators|countries)\b",
+            "medium", "audience-size claim without a nearby source", flt=flt_stat)]),
+    Rule("SLOP-34", "Two-word sentences", "Copy", "low",
+         "Do not write punchy two-word sentence fragments as body copy.",
+         "Write a complete sentence, or drop the line and let the heading stand.",
+         [], check_two_word),
+]
+
+RULES_BY_ID = {r.id: r for r in RULES}
+assert len(RULES) == 35 and len(RULES_BY_ID) == 35, "rules table must define SLOP-01..SLOP-35 exactly once"
+RULES.sort(key=lambda r: r.id)
+
+# --------------------------------------------------------------------------
+# File walking and scanning
+# --------------------------------------------------------------------------
+
+
+def is_ignored(rel: str, globs: List[str]) -> bool:
+    base = rel.rsplit("/", 1)[-1]
+    for g in globs:
+        if g.endswith("/") or g.endswith("/**"):
+            g2 = g[:-3] if g.endswith("/**") else g.rstrip("/")
+            if rel == g2 or rel.startswith(g2 + "/"):
+                return True
+        if fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(base, g):
+            return True
+    return False
+
+
+def iter_files(root: str, globs: List[str]) -> Iterable[Tuple[str, str]]:
+    exts = CSS_EXT | MARKUP_EXT | SCRIPT_EXT
+    if os.path.isfile(root):
+        yield root, os.path.basename(root)
+        return
+    for dp, dns, fns in os.walk(root):
+        dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not d.startswith("."))
+        for fn in sorted(fns):
+            ext = os.path.splitext(fn)[1].lower()
+            if ext not in exts:
+                continue
+            low = fn.lower()
+            if ".min." in low or low.endswith("-min" + ext) or ".bundle." in low or low.endswith(".d.ts"):
+                continue
+            full = os.path.join(dp, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if is_ignored(rel, globs):
+                continue
+            yield full, rel
+
+
+def read_text(path: str) -> Optional[str]:
+    try:
+        if os.path.getsize(path) > MAX_FILE_BYTES:
+            return None
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    if b"\0" in data[:4096]:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    lines = text.split("\n")
+    if len(text) > 2000 and (max(len(l) for l in lines) > 5000 or len(text) / max(1, len(lines)) > 600):
+        return None   # looks minified
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def dedupe(findings: List[Finding]) -> List[Finding]:
+    best: Dict[Tuple[str, str, int], Finding] = {}
+    for f in findings:
+        k = (f.rule, f.file, f.line)
+        if k not in best or LEVELS[f.confidence] > LEVELS[best[k].confidence]:
+            best[k] = f
+    return sorted(best.values(), key=lambda f: (f.rule, f.file, f.line))
+
+
+def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "low", min_confidence: str = "low") -> dict:
+    """Scan path and return a result dict (the same data the JSON report holds)."""
+    ignore = ignore or []
+    rule_ignore = {x.upper() for x in ignore if re.fullmatch(r"(?i)slop-\d+", x)}
+    globs = [x for x in ignore if x.upper() not in rule_ignore]
+    active = [r for r in RULES if r.id not in rule_ignore and LEVELS[r.severity] >= LEVELS[min_severity]]
+    findings: List[Finding] = []
+    by_kind: Dict[str, int] = {}
+    scanned = 0
+    for full, rel in iter_files(path, globs):
+        raw = read_text(full)
+        if raw is None:
+            continue
+        ext = os.path.splitext(full)[1].lower()
+        ctx = Ctx(rel, ext, raw)
+        scanned += 1
+        by_kind[ext] = by_kind.get(ext, 0) + 1
+        for rule in active:
+            try:
+                run_rule(ctx, rule)
+            except Exception as exc:  # a broken heuristic must never abort the scan
+                sys.stderr.write("warning: %s failed on %s: %s\n" % (rule.id, rel, exc))
+        findings.extend(ctx.findings)
+    findings = [f for f in dedupe(findings) if LEVELS[f.confidence] >= LEVELS[min_confidence]]
+    indicators = []
+    total_w = sum(SEV_WEIGHT[r.severity] for r in active) or 1
+    got = 0.0
+    for r in active:
+        fs = [f for f in findings if f.rule == r.id]
+        top = max((f.confidence for f in fs), key=lambda c: LEVELS[c]) if fs else None
+        if top:
+            got += SEV_WEIGHT[r.severity] * CONF_FACTOR[top]
+        indicators.append({
+            "id": r.id, "name": r.name, "group": r.group, "severity": r.severity,
+            "heuristic": r.heuristic, "tripped": bool(fs), "findings": len(fs),
+            "files": len({f.file for f in fs}), "max_confidence": top,
+            "avoid": r.avoid, "do_instead": r.instead,
+        })
+    tripped = sum(1 for i in indicators if i["tripped"])
+    return {
+        "tool": "slop_audit.py", "version": __version__, "path": path,
+        "files_scanned": scanned, "files_by_extension": dict(sorted(by_kind.items())),
+        "filters": {"min_severity": min_severity, "min_confidence": min_confidence, "ignore": ignore},
+        "summary": {"indicators_checked": len(active), "indicators_tripped": tripped,
+                    "total_findings": len(findings), "score": int(round(100.0 * got / total_w))},
+        "indicators": indicators,
+        "findings": [f.__dict__ for f in findings],
+    }
+
+
+# --------------------------------------------------------------------------
+# Reports
+# --------------------------------------------------------------------------
+
+
+def render_md(res: dict, max_per_rule: int = 8) -> str:
+    s = res["summary"]
+    out: List[str] = []
+    out.append("# AI Design Slop Audit\n")
+    out.append("- Path: `%s`" % res["path"])
+    kinds = ", ".join("%s %d" % (k, v) for k, v in res["files_by_extension"].items()) or "none"
+    out.append("- Files scanned: %d (%s)" % (res["files_scanned"], kinds))
+    out.append("- Indicators checked: %d | Tool: slop_audit.py v%s" % (s["indicators_checked"], res["version"]))
+    out.append("- Filters: min-severity=%s, min-confidence=%s%s\n" % (
+        res["filters"]["min_severity"], res["filters"]["min_confidence"],
+        ", ignore=" + ", ".join(res["filters"]["ignore"]) if res["filters"]["ignore"] else ""))
+    out.append("## Summary\n")
+    out.append("**Indicators tripped: %d / %d** | Findings: %d | Slop score: %d/100 (0 = clean)\n" % (
+        s["indicators_tripped"], s["indicators_checked"], s["total_findings"], s["score"]))
+    out.append("| ID | Indicator | Group | Severity | Status | Findings | Files | Top confidence |")
+    out.append("| --- | --- | --- | --- | --- | ---: | ---: | --- |")
+    for i in res["indicators"]:
+        out.append("| %s | %s%s | %s | %s | %s | %d | %d | %s |" % (
+            i["id"], i["name"], " (heuristic)" if i["heuristic"] else "", i["group"], i["severity"],
+            "TRIPPED" if i["tripped"] else "clean", i["findings"], i["files"], i["max_confidence"] or "-"))
+    out.append("\n> Static analysis only. **Confidence** says how reliable a finding is: `high` = a direct, specific signature "
+               "(font name, library, exact pattern); `medium` = strong pattern that can have legitimate uses; `low` = weak signal "
+               "to review by hand. Indicators marked *heuristic* (verbose text, over-detailed UI or diagrams, card overuse, palette "
+               "size, dividers, radii, icon grids) can never be proven by code alone.\n")
+    tripped = [i for i in res["indicators"] if i["tripped"]]
+    if tripped:
+        out.append("## Findings\n")
+    for i in tripped:
+        fs = [f for f in res["findings"] if f["rule"] == i["id"]]
+        out.append("### %s: %s" % (i["id"], i["name"]))
+        out.append("%s | %d finding(s) in %d file(s) | top confidence: %s%s\n" % (
+            i["severity"].upper(), i["findings"], i["files"], i["max_confidence"],
+            " | heuristic: review manually" if i["heuristic"] else ""))
+        out.append("- **Avoid:** %s" % i["avoid"])
+        out.append("- **Do instead:** %s\n" % i["do_instead"])
+        fs.sort(key=lambda f: (-LEVELS[f["confidence"]], f["file"], f["line"]))
+        for f in fs[:max_per_rule]:
+            out.append("- `%s:%d` [%s] %s\n  `%s`" % (f["file"], f["line"], f["confidence"], f["message"], f["snippet"].replace("`", "'")))
+        if len(fs) > max_per_rule:
+            out.append("- ... and %d more (use --format json for the full list)" % (len(fs) - max_per_rule))
+        out.append("")
+    clean = [i["id"] for i in res["indicators"] if not i["tripped"]]
+    if clean:
+        out.append("## Not tripped\n")
+        out.append(", ".join(clean) + "\n")
+    out.append("## How to use this report\n")
+    out.append("1. Start with `high` confidence findings, then `medium`; treat `low` as prompts for review.\n"
+               "2. Confirm each finding in context; suppress true false positives with a `slop-ignore SLOP-NN` comment or `--ignore`.\n"
+               "3. Fix using the **Do instead** line; see `references/slop-indicators.md` for the full rule text.")
+    return "\n".join(out) + "\n"
+
+
+def render_json(res: dict) -> str:
+    return json.dumps(res, indent=2, ensure_ascii=False) + "\n"
+
+
+def list_rules() -> str:
+    rows = ["%-8s %-8s %-26s %s" % ("ID", "SEVERITY", "GROUP", "NAME")]
+    for r in RULES:
+        rows.append("%-8s %-8s %-26s %s%s" % (r.id, r.severity, r.group, r.name, " (heuristic)" if r.heuristic else ""))
+    return "\n".join(rows) + "\n"
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    # Piped output on Windows defaults to cp1252, which cannot encode characters like "→".
+    if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser(
+        prog="slop_audit.py",
+        description="Audit HTML/CSS/templates for the 35 AI design slop indicators (SLOP-01..SLOP-35).")
+    ap.add_argument("path", nargs="?", help="project directory or single file to scan")
+    ap.add_argument("--format", choices=("md", "json"), default="md", help="report format (default: md)")
+    ap.add_argument("-o", "--output", help="write the report to this file instead of stdout")
+    ap.add_argument("--min-severity", choices=("low", "medium", "high"), default="low",
+                    help="only run rules at or above this severity (default: low = all)")
+    ap.add_argument("--min-confidence", choices=("low", "medium", "high"), default="low",
+                    help="only report findings at or above this confidence (default: low = all)")
+    ap.add_argument("--ignore", action="append", default=[], metavar="X",
+                    help="rule ID (SLOP-12) or path glob (legacy/**, *.test.html); repeatable or comma-separated")
+    ap.add_argument("--fail-on", type=int, default=0, metavar="N",
+                    help="exit 1 when at least N indicators are tripped (0 = never fail; default)")
+    ap.add_argument("--max-per-rule", type=int, default=8, help="max findings listed per indicator in the md report (default: 8)")
+    ap.add_argument("--list-rules", action="store_true", help="print the rule table and exit")
+    ap.add_argument("--version", action="version", version="slop_audit.py %s" % __version__)
+    args = ap.parse_args(argv)
+    if args.list_rules:
+        sys.stdout.write(list_rules())
+        return 0
+    if not args.path:
+        ap.error("path is required")
+    if not os.path.exists(args.path):
+        sys.stderr.write("error: path not found: %s\n" % args.path)
+        return 2
+    ignore = [x.strip() for item in args.ignore for x in item.split(",") if x.strip()]
+    res = audit(args.path, ignore, args.min_severity, args.min_confidence)
+    text = render_json(res) if args.format == "json" else render_md(res, args.max_per_rule)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    else:
+        sys.stdout.write(text)
+    if args.fail_on > 0 and res["summary"]["indicators_tripped"] >= args.fail_on:
+        sys.stderr.write("slop-audit: %d indicators tripped (>= --fail-on %d)\n" % (res["summary"]["indicators_tripped"], args.fail_on))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

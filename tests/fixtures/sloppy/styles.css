@@ -1,0 +1,38 @@
+:root {
+  --cream: #faf7f2;
+  --bg: #f2ebd9;
+  --accent: #6366f1;
+}
+body {
+  background: #faf7f2;
+  background-image: radial-gradient(circle at 30% 20%, #6366f1 0%, transparent 50%);
+  font-family: "Instrument Serif", Georgia, serif;
+}
+h1, h2 { letter-spacing: -0.04em; }
+h1 em { font-style: italic; }
+.eyebrow { text-transform: uppercase; letter-spacing: 0.2em; font-size: 12px; }
+.subtitle { text-transform: uppercase; }
+.hero { background: linear-gradient(135deg, #6366f1, #ec4899); }
+.hero-glow { position: absolute; width: 400px; height: 400px; border-radius: 50%; background: #8b5cf6; filter: blur(120px); }
+.card { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }
+.panel { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }
+.tile { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }
+.callout { border-left: 4px solid #6366f1; padding-left: 16px; }
+.avatar { corner-shape: squircle; border-radius: 30px; }
+.pill { border-radius: 9999px; padding: 2px 10px; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: pulse 2s infinite; }
+@keyframes pulse { 0% { opacity: 1 } 50% { opacity: .4 } 100% { opacity: 1 } }
+.reveal { opacity: 0; transform: translateY(24px); transition: all .6s; }
+.btn::after { content: "→"; margin-left: 6px; }
+.sep::before { content: "·"; margin: 0 6px; }
+.mono-label { font-family: "JetBrains Mono", monospace; }
+body, p { font-family: ui-monospace, Menlo, monospace; }
+.tint-a { color: rgba(0,0,0,.05); } .tint-b { color: rgba(0,0,0,.1); } .tint-c { color: rgba(0,0,0,.15); }
+.tint-d { color: rgba(0,0,0,.2); } .tint-e { color: rgba(0,0,0,.35); } .tint-f { color: rgba(0,0,0,.55); }
+.divider { border-top: 1px solid #ddd; } .r1 { border-bottom: 1px solid #ddd; } .r2 { border-bottom: 1px solid #ddd; }
+.r3 { border-bottom: 1px solid #ddd; } .r4 { border-bottom: 1px solid #ddd; } .r5 { border-bottom: 1px solid #ddd; }
+.r6 { border-top: 1px solid #ddd; }
+.dither { image-rendering: pixelated; background-image: url("dither-pattern.png"); }
+.steps { list-style: decimal-leading-zero; }
+.sparkle { animation: twinkle 1s infinite; }
+@keyframes twinkle { to { opacity: .2 } }

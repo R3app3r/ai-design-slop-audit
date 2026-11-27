@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme Invoices.</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; font-family: Inter, sans-serif; color: #2b2520;
+         background: linear-gradient(180deg, #fbf6ee 0%, #f5ecdf 100%); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 40px 60px; position: relative; }
+  .crumb { font-family: "JetBrains Mono", monospace; font-size: 13px; color: rgba(43,37,32,.45); }
+  .glow { position: absolute; top: 60px; left: 50%; width: 620px; height: 380px; transform: translateX(-50%);
+          background: radial-gradient(circle, rgba(255,166,92,.55), rgba(255,120,170,.25) 45%, transparent 70%);
+          filter: blur(60px); z-index: -1; }
+  .hero { text-align: center; padding: 56px 0 36px; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 9999px;
+          border: 1px solid rgba(43,37,32,.12); background: rgba(255,255,255,.6); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: pulse 1.6s infinite; }
+  @keyframes pulse { 50% { opacity: .3; transform: scale(1.6); } }
+  .eyebrow { margin-top: 26px; font-family: "JetBrains Mono", monospace; font-size: 12px;
+             letter-spacing: .18em; text-transform: uppercase; color: rgba(43,37,32,.55); }
+  h1 { font-family: "Instrument Serif", serif; font-weight: 400; font-size: 76px; line-height: 1;
+       letter-spacing: -0.04em; margin: 14px auto 18px; max-width: 860px; }
+  h1 em { font-style: italic; color: #c2410c; }
+  .sub { text-transform: uppercase; letter-spacing: .12em; font-size: 13px; color: rgba(43,37,32,.6); }
+  .lead { font-size: 19px; line-height: 1.55; color: rgba(43,37,32,.72); max-width: 640px; margin: 14px auto 0; }
+  .ctas { margin-top: 28px; display: flex; gap: 12px; justify-content: center; }
+  .btn { padding: 13px 22px; border-radius: 9999px; font-weight: 500; text-decoration: none; }
+  .btn.primary { background: #2b2520; color: #fbf6ee; }
+  .btn.ghost { border: 1px solid rgba(43,37,32,.2); color: #2b2520; }
+  .stats { display: flex; justify-content: center; gap: 56px; margin: 40px 0 8px; }
+  .stat b { display: block; font-family: "Instrument Serif", serif; font-size: 44px; font-weight: 400; letter-spacing: -0.03em; }
+  .stat span { font-family: "JetBrains Mono", monospace; font-size: 12px; text-transform: uppercase; color: rgba(43,37,32,.5); }
+  hr { border: 0; border-top: 1px solid rgba(43,37,32,.1); margin: 36px 0; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .card { border: 1px solid rgba(43,37,32,.1); border-radius: 28px; padding: 26px; background: rgba(255,255,255,.55);
+          border-left: 4px solid #f97316; }
+  .num { font-family: "JetBrains Mono", monospace; font-size: 12px; color: rgba(43,37,32,.4); }
+  .icon { width: 44px; height: 44px; border-radius: 14px; background: rgba(249,115,22,.12); display: grid; place-items: center; margin: 12px 0; font-size: 22px; }
+  .card h3 { font-family: "Instrument Serif", serif; font-weight: 400; font-size: 28px; letter-spacing: -0.02em; margin: 6px 0; }
+  .card p { color: rgba(43,37,32,.65); line-height: 1.5; margin: 0; font-style: italic; }
+  .meta { margin-top: 26px; text-align: center; font-size: 13px; color: rgba(43,37,32,.5); }
+  .reveal { opacity: 0; transform: translateY(24px); transition: all .8s ease; }
+  .reveal.visible { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="crumb">~/acme/invoices/home</div>
+  <div class="glow"></div>
+  <section class="hero">
+    <span class="pill"><span class="dot"></span>✨ New: AI-powered reminders · v2.0</span>
+    <div class="eyebrow">The future of invoicing</div>
+    <h1>Invoicing that feels <em>effortless</em>.</h1>
+    <div class="sub">Built for modern teams</div>
+    <p class="lead">Acme is the quiet, real home for your invoices. It's not just software. It's a whole new way to get paid, so you can focus on what really matters.</p>
+    <div class="ctas">
+      <a class="btn primary" href="#">Get started →</a>
+      <a class="btn ghost" href="#">Book a demo →</a>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>10x</b><span>Faster payments</span></div>
+      <div class="stat"><b>99.9%</b><span>Uptime</span></div>
+      <div class="stat"><b>50,000+</b><span>Happy teams</span></div>
+    </div>
+  </section>
+  <hr>
+  <section class="cards reveal" data-aos="fade-up">
+    <div class="card"><span class="num">01</span><div class="icon">✨</div><h3>Smart drafts.</h3><p>Invoices that write themselves. Truly magical.</p></div>
+    <div class="card"><span class="num">02</span><div class="icon">⚡</div><h3>Instant reminders.</h3><p>Gentle nudges. Zero effort.</p></div>
+    <div class="card"><span class="num">03</span><div class="icon">🔒</div><h3>Bank-grade security.</h3><p>Your data, safe. Always protected.</p></div>
+  </section>
+  <p class="meta">Trusted worldwide · SOC 2 · GDPR ready · Loved by founders</p>
+</div>
+<script>
+  const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && e.target.classList.add("visible")));
+  document.querySelectorAll(".reveal").forEach(el => io.observe(el));
+</script>
+</body>
+</html>
