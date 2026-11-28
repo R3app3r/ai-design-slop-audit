@@ -13,11 +13,11 @@ It reads source files only (HTML, CSS, templates, components). It never runs or 
 
 ## Preview
 
-![Before and after: a generic AI-styled landing page that trips 22 of 35 indicators, and the same page fixed by the rules, which trips 0](examples/preview.png)
+![Before and after: a generic AI-styled landing page that trips 26 of 35 indicators, and the same page fixed by the rules, which trips 0](examples/preview.png)
 
 The same fictional product page twice, both audited by the script itself. **Before:** trend serif with one italic word, a pill and a pulsing dot above the headline, an uppercase mono eyebrow, cream gradient with a blurry glow, sparkle icons, coloured left borders, numbered cards, "quiet" and "real" in the copy, two-word fragments and a fade-in on scroll. **After:** each finding fixed with its *Do instead* line: one sans face at normal tracking, a flat white page, a heading that says what the product does, one concrete paragraph, a plain verb button, a simple product table and the features as a list.
 
-The before page also shows tells the script does not catch here (arrows on every button, three icon cards, unsourced stats such as "10x"), which is why the agent still reviews the page by eye. Both pages are in [`examples/preview/`](examples/preview/): run `python scripts/slop_audit.py examples/preview/before.html` to see the full report.
+A few tells on the before page still pass unflagged: the italic card text, the bordered cards and the large rounded corners. Those rules count CSS declarations, and here one CSS rule styles all three cards, so each counts once. That is why the agent still reviews the page by eye. Both pages are in [`examples/preview/`](examples/preview/): run `python scripts/slop_audit.py examples/preview/before.html` to see the full report.
 
 - Single file: `scripts/slop_audit.py` (Python 3.9+, standard library only)
 - Markdown or JSON report, per-indicator findings with `file:line`, snippet, confidence and fix guidance

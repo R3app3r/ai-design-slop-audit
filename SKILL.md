@@ -4,7 +4,7 @@ description: Audit a web project's HTML, CSS, templates and components for 35 "A
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.0"
+  version: "1.1"
 ---
 
 # AI design slop audit

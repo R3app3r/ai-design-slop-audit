@@ -30,7 +30,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -194,6 +194,7 @@ class Ctx:
             starts.append(pos)
         self.starts = starts
         self._cache: Dict[str, object] = {}
+        self.grid_classes: set = set()   # 3/4-column grid classes defined anywhere in the project
         head = raw[:2000]
         m = re.search(r"slop-ignore-file(?:\s*[:=]?\s*((?:SLOP-\d+[,\s]*)+))?", head, re.I)
         self.file_ignore: Optional[set] = None
@@ -328,8 +329,15 @@ class Ctx:
 
     def _build_blocks(self) -> List[Tuple[int, int, str]]:
         out = []
-        for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", self.view("css")):
-            out.append((m.start(2), m.end(2), m.group(1).strip()))
+        css = self.view("css")
+        # Find each innermost {...} and take the selector back to the previous brace. A single
+        # "([^{}]+)\{" regex rescans the long blanked stretches of an HTML file's CSS view from
+        # every position, which is quadratic and hangs on large pages.
+        for m in re.finditer(r"\{([^{}]*)\}", css):
+            a = m.start()
+            j = max(css.rfind("{", 0, a), css.rfind("}", 0, a)) + 1
+            if j < a:
+                out.append((m.start(1), m.end(1), css[j:a].strip()))
         if self.kind != "css":   # inline styles behave like one-declaration-block rules
             for rx in (STYLE_ATTR, JSX_STYLE):
                 for m in rx.finditer(self.raw):
@@ -469,14 +477,26 @@ def flt_real(m, ctx, v):
     return not re.match(r"[- ]?(?:estate|time|numbers?|property|madrid|id\b)", tail)
 
 
+# A plain link is not a source: hero stats usually sit next to the call-to-action buttons.
+# Only links that look like citations count (footnote anchors, DOI/arXiv/PubMed, PDFs, research pages).
+CITATION_LINK = (r"<a\s[^>]*href\s*=\s*[\"'][^\"']*(?:#(?:fn|footnote|note|ref|cite|source)|doi\.org|arxiv\.org|pubmed|"
+                 r"\.pdf\b|/(?:research|stud(?:y|ies)|reports?|methodology|sources?)\b)")
 SOURCE_NEAR = re.compile(
     r"\bsources?\b|according to|\bstudy\b|\bsurvey\b|\breport\b|footnote|as of\b|data from|based on|\bn\s?=|"
-    r"<a\s|<sup|cite|methodology|\*", re.I)
+    + CITATION_LINK + r"|<sup|cite|methodology|(?<!/)\*(?!/)", re.I)
+
+
+# "Collection 24+", "Collection décorative EGGER 24+", "Edition 2x", "v3+" are names, not claims.
+PRODUCT_BEFORE = re.compile(
+    r"\b(?:collections?|collezione|colecci[oó]n|kollektion|kolekcija|kollekci[oó]|edition|series|version|model|release|generation|gen|v)"
+    r"(?:\s+[^\s<>]+){0,2}?\s*$", re.I)
 
 
 def flt_stat(m, ctx, v):
     a, b = max(0, m.start() - 250), min(len(ctx.raw), m.end() + 250)
     if SOURCE_NEAR.search(ctx.raw[a:b]):
+        return False
+    if PRODUCT_BEFORE.search(v[max(0, m.start() - 40):m.start()]):
         return False
     after = v[m.end():m.end() + 12].lower()
     if re.match(r"\s*(?:off|discount)", after):
@@ -894,11 +914,26 @@ ICON_HINT = re.compile(
     r"class(?:Name)?\s*=\s*[\"'][^\"']*(?:icon|\bfa-|\bbi-)", re.I)
 
 
+FR = r"(?:minmax\([^()]*\)|[\d.]+fr)"
+GRID_COLS_CSS = re.compile(
+    r"\.([\w-]+)\s*\{[^{}]*?grid-template-columns\s*:\s*(?:repeat\(\s*[34]\s*,|" + FR + r"(?:\s+" + FR + r"){2,3}\s*[;}])", re.I)
+
+
+def grid_classes_in(ctx: Ctx) -> set:
+    """Class names whose CSS rule lays children out in 3 or 4 equal-ish columns."""
+    return {m.group(1) for m in GRID_COLS_CSS.finditer(ctx.view("css"))}
+
+
 def check_icon_cards(ctx: Ctx, rule: Rule) -> None:
     if ctx.kind == "markup":
         mk = ctx.view("markup")
+        grid_cls = ctx.grid_classes | grid_classes_in(ctx)
         for m in re.finditer(r"<(div|ul|section|ol)\b([^>]*)>", mk, re.I):
-            if not GRIDISH.search(m.group(2)):
+            gridish = GRIDISH.search(m.group(2))
+            if not gridish and grid_cls:
+                cm = re.search(r"class(?:Name)?\s*=\s*[\"']([^\"']*)", m.group(2))
+                gridish = bool(cm and set(cm.group(1).split()) & grid_cls)
+            if not gridish:
                 continue
             tag = m.group(1).lower()
             depth, end = 1, -1
@@ -992,6 +1027,24 @@ def check_scroll_reveal(ctx: Ctx, rule: Rule) -> None:
 
 ICON_ARROW = (r"[\u2192\u27F6\u2794\u279C\u2197\u2198\u279D\u00BB\u203A\u25B6\u25B8]|Arrow(?:Right|UpRight|Up-Right)|arrow-(?:right|up-right)|"
               r"ChevronRight|chevron-right|MoveRight|arrow_forward|FaArrow|BsArrow|HiArrow|IconArrow|bi-arrow|fa-arrow")
+ARROW_CONTROL = re.compile(r"<(button|a)\b[^>]*>(?:(?!</\1>)[\s\S]){0,400}?(?:" + ICON_ARROW + r")")
+BUTTON_LIKE = re.compile(r"<(?:button|Button)\b|<a\b[^>]*class(?:Name)?\s*=\s*[\"'][^\"']*(?<![\w-])(?:btn|button|cta)(?![\w])")
+
+
+def check_arrows(ctx: Ctx, rule: Rule) -> None:
+    """Three or more arrow controls, or every button-like control (at least two) carrying an arrow."""
+    mk = ctx.view("markup")
+    if not mk:
+        return
+    hits = list(ARROW_CONTROL.finditer(mk))
+    if len(hits) >= 3:
+        for m in hits:
+            ctx.emit(rule.id, m.start(), "medium", "button/link with an arrow glyph or icon (x%d in file)" % len(hits))
+        return
+    buttons = len(BUTTON_LIKE.findall(mk))
+    if len(hits) == 2 and buttons == 2 and all(BUTTON_LIKE.match(m.group(0)) for m in hits):
+        for m in hits:
+            ctx.emit(rule.id, m.start(), "medium", "every button in the file has an arrow (2 of 2)")
 
 RULES: List[Rule] = [
     # ---- Typography ----------------------------------------------------
@@ -1045,8 +1098,11 @@ RULES: List[Rule] = [
     Rule("SLOP-02", "Pills above the headline", "Layout & containers", "high",
          "Do not place a pill, chip or badge directly above the page or section headline.",
          "Start with the heading; put any needed action or label in the intro paragraph or button row.",
-         [P("markup", r"<(span|div|p|a|button)\b[^>]*(?<![\w-])(?:rounded-full|pill|badge|chip|tag)(?![\w])[^>]*>(?:(?!</\1>)[\s\S]){1,200}</\1>(?:\s*</(?:div|span|p|a|button)>)?\s*<h[12]\b",
+         [P("markup", r"<(span|div|p|a|button)\b[^>]*(?<![\w-])(?:rounded-full|pill|badge|chip|tag)(?![\w])[^>]*>(?:<\1\b[^>]*>(?:(?!</\1>)[\s\S]){0,120}</\1>|(?!</?\1\b)[\s\S]){1,200}</\1>(?:\s*</(?:div|span|p|a|button)>)?\s*<h[12]\b",
             "high", "pill/badge/chip element directly above an h1/h2"),
+          P("markup", r"<(span|div|p|a|button)\b[^>]*(?<![\w-])(?:rounded-full|pill|badge|chip|tag)(?![\w])[^>]*>(?:<\1\b[^>]*>(?:(?!</\1>)[\s\S]){0,120}</\1>|(?!</?\1\b)[\s\S]){1,200}</\1>(?:\s*</(?:div|span|p|a|button)>)?"
+                      r"\s*<(p|span|div|small)\b[^>]*>[^<>{}]{1,80}</\2>\s*<h[12]\b",
+            "high", "pill/badge/chip above an h1/h2, with only a short label line between"),
           P("markup", r"<(Badge|Pill|Chip|Tag)\b[^>]*>[\s\S]{1,200}?</\1>\s*<h[12]\b", "high", "Badge/Pill/Chip component directly above an h1/h2", flags=0)]),
     Rule("SLOP-07", "Over-the-top detailed UI", "Layout & containers", "medium",
          "Do not decorate pages with miniature fake interfaces (device frames, mock toolbars, nested cards, status dots).",
@@ -1175,8 +1231,8 @@ RULES: List[Rule] = [
     Rule("SLOP-23", "Arrows on every button", "Iconography & decoration", "medium",
          "Do not add an arrow to every button or call to action.",
          "Use an arrow only on a genuine continue/next control; primary actions are a verb with no arrow.",
-         [P("markup", r"<(button|a)\b[^>]*>(?:(?!</\1>)[\s\S]){0,400}?(?:" + ICON_ARROW + r")", "medium", "button/link with an arrow glyph or icon", min_count=3, flags=0),
-          P("css", r"content\s*:\s*[\"'](?:\u2192|\u2197|\u203a|\u00bb|\\2192|\\2197|\\203a)[\"']", "medium", "CSS-generated arrow on a control")]),
+         [P("css", r"content\s*:\s*[\"'](?:\u2192|\u2197|\u203a|\u00bb|\\2192|\\2197|\\203a)[\"']", "medium", "CSS-generated arrow on a control")],
+         check_arrows),
 
     # ---- Motion ---------------------------------------------------------------
     Rule("SLOP-35", "Sections fading in on scroll", "Motion", "high",
@@ -1304,12 +1360,23 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
     findings: List[Finding] = []
     by_kind: Dict[str, int] = {}
     scanned = 0
-    for full, rel in iter_files(path, globs):
+    targets = list(iter_files(path, globs))
+    # First pass: grid classes from every stylesheet and <style> block, so a card row styled
+    # in a separate .css file is still recognised in the markup.
+    grid_classes: set = set()
+    for full, rel in targets:
+        ext = os.path.splitext(full)[1].lower()
+        if ext in CSS_EXT or ext in MARKUP_EXT:
+            raw = read_text(full)
+            if raw is not None:
+                grid_classes |= grid_classes_in(Ctx(rel, ext, raw))
+    for full, rel in targets:
         raw = read_text(full)
         if raw is None:
             continue
         ext = os.path.splitext(full)[1].lower()
         ctx = Ctx(rel, ext, raw)
+        ctx.grid_classes = grid_classes
         scanned += 1
         by_kind[ext] = by_kind.get(ext, 0) + 1
         for rule in active:

@@ -142,6 +142,44 @@ class Walking(unittest.TestCase):
             write(p, "<p>We deliver 10x faster builds.</p>\n")
             self.assertIn("SLOP-33", tripped(slop.audit(p)))
 
+    def test_button_link_is_not_a_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.html")
+            write(p, '<a class="btn" href="/signup">Start</a>\n<div><b>10x</b> faster payments</div>\n')
+            self.assertIn("SLOP-33", tripped(slop.audit(p)))
+            write(p, '<div><b>10x</b> faster payments<a href="#fn1"><sup>1</sup></a></div>\n')
+            self.assertNotIn("SLOP-33", tripped(slop.audit(p)))
+            write(p, "<p>Decorative Collection 24+: the full range of decors.</p>\n")
+            self.assertNotIn("SLOP-33", tripped(slop.audit(p)))
+
+
+class Detection(unittest.TestCase):
+    def audit_html(self, html, css=None):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "index.html"), html)
+            if css:
+                write(os.path.join(d, "site.css"), css)
+            return tripped(slop.audit(d))
+
+    def test_pill_with_icon_and_label_line_above_headline(self):
+        pill = '<span class="pill"><span class="dot"></span>New in v2</span>\n'
+        self.assertIn("SLOP-02", self.audit_html(pill + "<h1>Invoices</h1>\n"))
+        self.assertIn("SLOP-02", self.audit_html(pill + "<div>For freelancers</div>\n<h1>Invoices</h1>\n"))
+        self.assertNotIn("SLOP-02", self.audit_html(pill + "<p>" + "Long intro text. " * 8 + "</p>\n<h1>Invoices</h1>\n"))
+
+    def test_icon_cards_in_plain_css_grid(self):
+        cards = '<section class="cards">' + ''.join(
+            '<div><div class="icon">*</div><h3>Feature %d</h3><p>Text.</p></div>' % i for i in range(3)) + '</section>\n'
+        self.assertIn("SLOP-31", self.audit_html(cards, ".cards { display: grid; grid-template-columns: repeat(3, 1fr); }\n"))
+        self.assertIn("SLOP-31", self.audit_html(cards, ".cards { display: grid; grid-template-columns: 1fr 1fr 1fr; }\n"))
+        self.assertNotIn("SLOP-31", self.audit_html(cards, ".cards { display: grid; grid-template-columns: 1fr 2fr; }\n"))
+
+    def test_every_button_has_an_arrow(self):
+        both = '<a class="btn" href="#">Start →</a>\n<a class="btn" href="#">Demo →</a>\n'
+        self.assertIn("SLOP-23", self.audit_html(both))
+        one = '<a class="btn" href="#">Start →</a>\n<a class="btn" href="#">Demo</a>\n'
+        self.assertNotIn("SLOP-23", self.audit_html(one))
+
 
 if __name__ == "__main__":
     unittest.main()
