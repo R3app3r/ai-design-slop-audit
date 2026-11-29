@@ -9,6 +9,10 @@
   body { margin: 0; font-family: Inter, sans-serif; color: #2b2520;
          background: linear-gradient(180deg, #fbf6ee 0%, #f5ecdf 100%); }
   .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 40px 60px; position: relative; }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 4px 0 18px; }
+  .logo { font-family: "Instrument Serif", serif; font-size: 28px; letter-spacing: -0.03em; color: #2b2520; text-decoration: none; }
+  .top nav { font-size: 14px; color: rgba(43,37,32,.6); }
+  .btn.mini { padding: 9px 16px; font-size: 14px; }
   .crumb { font-family: "JetBrains Mono", monospace; font-size: 13px; color: rgba(43,37,32,.45); }
   .glow { position: absolute; top: 60px; left: 50%; width: 620px; height: 380px; transform: translateX(-50%);
           background: radial-gradient(circle, rgba(255,166,92,.55), rgba(255,120,170,.25) 45%, transparent 70%);
@@ -47,26 +51,33 @@
 </head>
 <body>
 <div class="wrap">
+  <header class="top">
+    <a class="logo" href="#">✦ acme</a>
+    <nav>Product · Pricing · Customers · Changelog</nav>
+    <a class="btn primary mini" href="#">Get started →</a>
+  </header>
   <div class="crumb">~/acme/invoices/home</div>
   <div class="glow"></div>
   <section class="hero">
+    <div data-zoom="hero">
     <span class="pill"><span class="dot"></span>✨ New: AI-powered reminders · v2.0</span>
     <div class="eyebrow">The future of invoicing</div>
     <h1>Invoicing that feels <em>effortless</em>.</h1>
     <div class="sub">Built for modern teams</div>
     <p class="lead">Acme is the quiet, real home for your invoices. It's not just software. It's a whole new way to get paid, so you can focus on what really matters.</p>
-    <div class="ctas">
+    <div class="ctas" data-zoom="cta">
       <a class="btn primary" href="#">Get started →</a>
       <a class="btn ghost" href="#">Book a demo →</a>
     </div>
-    <div class="stats">
+    </div>
+    <div class="stats" data-zoom="stats">
       <div class="stat"><b>10x</b><span>Faster payments</span></div>
       <div class="stat"><b>99.9%</b><span>Uptime</span></div>
       <div class="stat"><b>50,000+</b><span>Happy teams</span></div>
     </div>
   </section>
   <hr>
-  <section class="cards reveal" data-aos="fade-up">
+  <section class="cards reveal" data-aos="fade-up" data-zoom="features">
     <div class="card"><span class="num">01</span><div class="icon">✨</div><h3>Smart drafts.</h3><p>Invoices that write themselves. Truly magical.</p></div>
     <div class="card"><span class="num">02</span><div class="icon">⚡</div><h3>Instant reminders.</h3><p>Gentle nudges. Zero effort.</p></div>
     <div class="card"><span class="num">03</span><div class="icon">🔒</div><h3>Bank-grade security.</h3><p>Your data, safe. Always protected.</p></div>

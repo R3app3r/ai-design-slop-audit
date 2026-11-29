@@ -4,64 +4,105 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Acme Invoices</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-  :root { --ink: #1d2330; --muted: #5b6475; --brand: #1f5fbf; --line: #e3e6ec; }
-  body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, Helvetica, Arial, sans-serif; color: var(--ink); background: #ffffff; }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 40px 60px; }
-  header { display: flex; justify-content: space-between; align-items: center; font-size: 15px; }
-  header strong { font-size: 18px; }
-  header nav a { color: var(--muted); text-decoration: none; margin-left: 24px; }
-  .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: center; padding: 64px 0 48px; }
-  h1 { font-size: 52px; line-height: 1.1; font-weight: 700; margin: 0 0 18px; }
-  .lead { font-size: 19px; line-height: 1.55; color: var(--muted); margin: 0; max-width: 480px; }
-  .ctas { margin-top: 28px; display: flex; gap: 20px; align-items: center; }
-  .btn { padding: 13px 22px; border-radius: 6px; background: var(--brand); color: #fff; font-weight: 600; text-decoration: none; }
-  .link { color: var(--brand); font-weight: 600; text-decoration: none; }
-  table { width: 100%; border-collapse: collapse; font-size: 15px; border: 1px solid var(--line); border-radius: 6px; }
-  th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight: 600; background: #f6f7f9; }
-  td.amount { text-align: right; font-variant-numeric: tabular-nums; }
-  .status { font-size: 13px; font-weight: 600; }
-  .paid { color: #1d7a46; } .due { color: #a45a00; }
-  h2 { font-size: 28px; margin: 0 0 16px; }
-  .features { padding-top: 8px; }
-  .features ul { margin: 0; padding-left: 20px; columns: 2; column-gap: 56px; font-size: 17px; line-height: 1.6; color: var(--ink); }
-  .features li { margin-bottom: 10px; break-inside: avoid; }
+  :root { --ink: #14212b; --ink-2: #4a5864; --line: #dde3e8; --brand: #0f5b4f; --brand-dark: #0b463d;
+          --surface: #eef2f6; --paid: #1d7a46; --due: #9a5b00; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "IBM Plex Sans", "Segoe UI", sans-serif; color: var(--ink); background: #ffffff; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 40px; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 26px 0; }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; color: var(--ink); text-decoration: none; }
+  .logo svg { width: 26px; height: 26px; }
+  nav { display: flex; align-items: center; gap: 28px; font-size: 15px; }
+  nav a { color: var(--ink-2); text-decoration: none; }
+  .btn { display: inline-block; padding: 12px 22px; border-radius: 6px; background: var(--brand); color: #ffffff;
+         font-weight: 600; font-size: 16px; text-decoration: none; }
+  nav .btn { padding: 9px 16px; font-size: 15px; color: #ffffff; }
+  .hero { display: grid; grid-template-columns: 1.02fr 1fr; gap: 64px; align-items: center; padding: 56px 0 72px; }
+  h1 { font-size: 56px; line-height: 1.08; font-weight: 700; margin: 0 0 22px; }
+  .lead { font-size: 20px; line-height: 1.55; color: var(--ink-2); margin: 0 0 32px; max-width: 30em; }
+  .actions { display: flex; align-items: center; gap: 24px; }
+  .link { color: var(--brand); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+  .small { font-size: 14px; color: var(--ink-2); margin-top: 18px; }
+  .stage { background: var(--surface); border-radius: 12px; padding: 40px 36px; }
+  .sheet { background: #ffffff; border-radius: 8px; box-shadow: 0 14px 36px rgba(20, 33, 43, .14); padding: 28px 30px; font-size: 14px; }
+  .sheet-top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 22px; }
+  .sheet h2 { font-size: 20px; margin: 0 0 4px; }
+  .muted { color: var(--ink-2); }
+  .state { font-weight: 600; color: var(--paid); display: flex; align-items: center; gap: 6px; font-size: 14px; }
+  .state svg { width: 16px; height: 16px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 500; color: var(--ink-2); font-size: 13px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  td { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tfoot td { border-bottom: 0; font-weight: 700; font-size: 16px; padding-top: 14px; }
+  .note { margin-top: 16px; font-size: 14px; color: var(--ink-2); }
+  .note b { color: var(--due); font-weight: 600; }
+  .proof { display: grid; grid-template-columns: auto 1fr; gap: 28px; align-items: center; padding: 40px 0;
+           border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .big { font-size: 64px; font-weight: 700; color: var(--brand); line-height: 1; }
+  .proof p { margin: 0; font-size: 18px; line-height: 1.5; max-width: 40em; }
+  .proof small { display: block; margin-top: 6px; font-size: 14px; color: var(--ink-2); }
+  .features { display: grid; grid-template-columns: 1fr 1.4fr; gap: 64px; padding: 64px 0 40px; }
+  .features h2 { font-size: 34px; line-height: 1.2; margin: 0; }
+  .features .intro { margin: 14px 0 0; font-size: 17px; line-height: 1.55; color: var(--ink-2); max-width: 18em; }
+  .features ul { list-style: none; margin: 0; padding: 0; }
+  .features li { padding: 0 0 22px; font-size: 17px; line-height: 1.55; color: var(--ink-2); }
+  .features li b { display: block; color: var(--ink); font-size: 18px; margin-bottom: 2px; }
+  footer { padding: 28px 0 40px; font-size: 14px; color: var(--ink-2); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <strong>Acme Invoices</strong>
-    <nav><a href="#">Pricing</a><a href="#">Help</a><a href="#">Sign in</a></nav>
+    <a class="logo" href="#"><svg viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="5" fill="#0f5b4f"/><path d="M7 8h12M7 13h12M7 18h7" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/></svg>Acme Invoices</a>
+    <nav><a href="#">Pricing</a><a href="#">Help</a><a href="#">Sign in</a><a class="btn" href="#">Start free trial</a></nav>
   </header>
+
   <section class="hero">
-    <div>
+    <div data-zoom="hero">
       <h1>Send invoices and get paid on time</h1>
-      <p class="lead">Create an invoice in a minute, send it by email, and let Acme remind the client before and after the due date. Payments by card or bank transfer go straight to your account.</p>
-      <div class="ctas">
-        <a class="btn" href="#">Start free trial</a>
-        <a class="link" href="#">See pricing</a>
+      <p class="lead">Create an invoice in a minute and send it by email. Acme reminds the client before and after the due date, and card or bank transfer payments go straight to your account.</p>
+      <div class="actions" data-zoom="cta"><a class="btn" href="#">Start free trial</a><a class="link" href="#">See pricing</a></div>
+      <p class="small">Free for 30 days, no card needed.</p>
+    </div>
+    <div class="stage">
+      <div class="sheet">
+        <div class="sheet-top">
+          <div><h2>Invoice 2026-114</h2><div class="muted">Harbor Studio, due 3 Dec</div></div>
+          <div class="state"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="#1d7a46"/><path d="M4.5 8.2l2.3 2.3 4.7-4.8" stroke="#ffffff" stroke-width="1.8" fill="none"/></svg>Paid on 2 Dec</div>
+        </div>
+        <table>
+          <thead><tr><th>Item</th><th class="n">Hours</th><th class="n">Amount</th></tr></thead>
+          <tbody>
+            <tr><td>Brand identity, round 2</td><td class="n">12</td><td class="n">€840.00</td></tr>
+            <tr><td>Website landing page</td><td class="n">6</td><td class="n">€420.00</td></tr>
+          </tbody>
+          <tfoot><tr><td>Total</td><td></td><td class="n">€1,260.00</td></tr></tfoot>
+        </table>
+        <p class="note"><b>Kestrel Labs</b> gets a reminder tomorrow, 3 days before their invoice is due.</p>
       </div>
     </div>
-    <table>
-      <thead><tr><th>Client</th><th>Due</th><th>Status</th><th class="amount">Amount</th></tr></thead>
-      <tbody>
-        <tr><td>Harbor Studio</td><td>3 Dec</td><td class="status paid">Paid</td><td class="amount">€1,200.00</td></tr>
-        <tr><td>Kestrel Labs</td><td>10 Dec</td><td class="status due">Due in 5 days</td><td class="amount">€860.00</td></tr>
-        <tr><td>Marlow &amp; Sons</td><td>18 Dec</td><td class="status due">Sent</td><td class="amount">€2,450.00</td></tr>
-      </tbody>
-    </table>
   </section>
-  <section class="features">
-    <h2>What it does</h2>
+
+  <section class="proof" data-zoom="stats">
+    <div class="big">9 days</div>
+    <p>Customers in our beta were paid 9 days sooner on average after switching on automatic reminders.
+      <small>Source: Acme beta, 312 accounts, January to June 2026.</small></p>
+  </section>
+
+  <section class="features" data-zoom="features">
+    <div><h2>What it does for you</h2>
+      <p class="intro">Everything below works from the first invoice, with no setup.</p></div>
     <ul>
-      <li>Drafts an invoice from your last one for the same client, with the rates filled in.</li>
-      <li>Sends reminders 3 days before and 1 day after the due date, which you can switch off per client.</li>
-      <li>Accepts card and bank transfer payments and marks the invoice paid when the money arrives.</li>
-      <li>Exports a CSV for your accountant at the end of each month.</li>
+      <li><b>Drafts from your last invoice</b>Start from the previous invoice for the same client, with rates and payment terms filled in.</li>
+      <li><b>Reminds clients for you</b>Reminders go out 3 days before and 1 day after the due date, and you can switch them off per client.</li>
+      <li><b>Marks invoices paid</b>Card and bank transfer payments are matched to the invoice when the money arrives.</li>
     </ul>
   </section>
+
+  <footer>Acme Invoices is used by 1,200 studios and freelancers in Hungary and Austria (as of November 2026).</footer>
 </div>
 </body>
 </html>
