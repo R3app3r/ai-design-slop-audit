@@ -114,6 +114,8 @@ Skipped automatically: `node_modules`, `.git` and other hidden directories, `dis
 
 In-source suppression: a comment containing `slop-ignore` (same or previous line), optionally with IDs (`slop-ignore SLOP-24`), or `slop-ignore-file` in the first 2000 characters of a file.
 
+Context-aware skips: matches that are legitimate where they sit are dropped and counted under "Skipped by context" in the report (`summary.skipped` in JSON). They include quotations and reviews (`<blockquote>`, `<q>`, `<cite>`, `itemprop="reviewBody"`), list items, table cells and footers, collapsed `<details>`, text whose `lang` differs from the page, names ending in an initial ("Zsófia S."), skeleton-loader keyframes, centring transforms (`-translate-x-1/2`), hidden toggles (`opacity-0 pointer-events-none`), and single-colour or hairline gradients.
+
 ## Sample output
 
 Excerpt from [`examples/sample-report.md`](examples/sample-report.md), generated from the synthetic fixture in `tests/fixtures/sloppy`:
@@ -133,7 +135,7 @@ Excerpt from [`examples/sample-report.md`](examples/sample-report.md), generated
   `h1, h2 { letter-spacing: -0.04em; }`
 ```
 
-The clean fixture (`tests/fixtures/clean`) trips 0 of 35.
+The clean fixture (`tests/fixtures/clean`) trips 0 of 35. The false-positive fixture (`tests/fixtures/false-positives`: quotations, scoring rules, names with initials, Hungarian notes, a loader, an underline gradient, a centred toggle) trips only SLOP-25, because its cream background is a brand choice the script cannot know about.
 
 The score weights each tripped indicator by severity (1/2/3) and its best confidence (0.4/0.7/1.0), normalised to 0-100.
 
@@ -186,16 +188,17 @@ Rule("SLOP-36", "Example indicator", "Typography", "medium",
 - `min_count=N` reports only when a file has at least N matches (for "overused" indicators).
 - `flt=` is an optional filter `(match, ctx, view) -> bool | confidence` to drop or re-grade a match.
 - Check functions get `ctx` (`ctx.raw`, `ctx.css_text()`, `ctx.blocks()`, `ctx.class_spans()`, `ctx.view("markup")`, `ctx.emit(...)`).
-- The built-in rule IDs must stay `SLOP-01..35` (a test asserts it). Add the matching entry to `references/slop-indicators.md` and a case to `tests/`.
+- Context helpers for filters and checks: `ctx.in_quotation(off)`, `ctx.inside(off, ("li", "td"))`, `ctx.is_english(off)`, `ctx.foreign(off)`. Drop a match with `return ctx.skip("in a quotation")` so the report counts it.
+- The built-in rule IDs must stay `SLOP-01..35` (a test asserts it). Add the matching entry to `references/slop-indicators.md` and a case to `tests/`; for a false-positive fix, add the false case next to a true one in `FalsePositives`.
 
-Run the tests with `python -m unittest discover -s tests -v`.
+Run the tests with `python -m unittest discover -s tests -v`, and check the skill file with `python .github/scripts/validate_skill.py .` (CI runs both).
 
 ## Limitations
 
 - Static analysis only: no rendering, no computed styles, no JavaScript execution. A class can be defined in a stylesheet this script never sees.
 - Regex and heuristics: expect false positives (legitimate mono code samples, skeleton loaders, sourced stats elsewhere) and false negatives (styles assembled at runtime, design tokens hidden in a build step).
 - Heuristic-only indicators (SLOP-01, 07, 08, 09, 10, 11, 12, 18, 31) are weak by nature; use them as review prompts.
-- Copy checks are English-centric (the words "quiet" / "real" and the filler list).
+- Copy checks use English word lists ("quiet", "real", the filler list). The filler, "real/truly", two-word and heading-overlap checks skip text marked with another `lang`; unmarked text is treated as English.
 - Tailwind theme overrides are unknown: `tracking-tight` is reported at medium confidence because it is negative in the default theme only.
 - Files over 1.5 MB and minified files are skipped.
 

@@ -1,10 +1,11 @@
 ---
 name: ai-design-slop-audit
-description: Audit a web project's HTML, CSS, templates and components for 35 "AI design slop" indicators (SLOP-01..SLOP-35: trend serif fonts, pills above headlines, eyebrows, gradient/cream/glow backgrounds, sparkle icons, scroll-fade, filler copy, unsourced stats, and more) and propose fixes. Use when asked to review, critique, de-slop or CI-check a site or UI codebase, or before shipping generated front-end code.
+description: >-
+  Audit a web project's HTML, CSS, templates and components for 35 "AI design slop" indicators (SLOP-01..SLOP-35: trend serif fonts, pills above headlines, eyebrows, gradient/cream/glow backgrounds, sparkle icons, scroll-fade, filler copy, unsourced stats, and more) and propose fixes. Use when asked to review, critique, de-slop or CI-check a site or UI codebase, or before shipping generated front-end code.
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.1"
+  version: "1.2"
 ---
 
 # AI design slop audit
@@ -40,7 +41,9 @@ python scripts/slop_audit.py <path> [--format md|json] [--min-severity low|mediu
 
 ## Triage false positives
 
-Open the file at each finding before acting. Typical false positives:
+The script already skips matches whose context makes them legitimate: quotations and reviews, list items, table cells and footers, collapsed `<details>`, text marked with another `lang`, names ending in an initial, skeleton-loader keyframes, centring transforms, single-colour or hairline gradients. The report counts them under "Skipped by context"; check that list if a finding you expected is missing.
+
+Open the file at each finding before acting. Typical remaining false positives:
 
 - Counting rules (italics, dividers, mono, caps, radii, cards, dots) fire on volume. A few uses can be intentional; many cannot.
 - `font-mono`, `uppercase`, `·` inside real code samples, data tables or legal text.

@@ -30,7 +30,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -166,6 +166,12 @@ TEXT_MASKS = [re.compile(p, re.I) for p in (
     r"@\{[\s\S]*?\n\}", r"@code\s*\{[\s\S]*?\n\}",
 )]
 ASTRO_FRONT = re.compile(r"\A---[\s\S]*?\n---", re.M)
+CONTEXT_TAG_NAMES = ("blockquote", "q", "cite", "figure", "figcaption", "details", "footer", "li", "dd", "dt", "td", "th")
+CONTEXT_TAGS = re.compile(r"<(/?)(%s)\b([^>]*)>" % "|".join(CONTEXT_TAG_NAMES), re.I)
+ATTR_SCOPED = re.compile(r"<([A-Za-z][\w-]*)\b([^>]*\b(?:lang|itemprop)\s*=[^>]*)>")
+QUOTE_TAGS = ("blockquote", "q", "cite")
+REVIEW_ATTR = re.compile(r"\bitemprop\s*=\s*[\"']?reviewBody", re.I)
+LANG_ATTR = re.compile(r"(?<![\w:-])lang\s*=\s*[\"']?([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)")
 JSX_BRACES = re.compile(r"\{[^{}]*\}")
 ANY_TAG = re.compile(r"<[A-Za-z/!][^>]*>")
 
@@ -195,6 +201,8 @@ class Ctx:
         self.starts = starts
         self._cache: Dict[str, object] = {}
         self.grid_classes: set = set()   # 3/4-column grid classes defined anywhere in the project
+        self.rule_id = ""                # rule being run, for the skipped counter
+        self.skipped: Dict[Tuple[str, str], int] = {}
         head = raw[:2000]
         m = re.search(r"slop-ignore-file(?:\s*[:=]?\s*((?:SLOP-\d+[,\s]*)+))?", head, re.I)
         self.file_ignore: Optional[set] = None
@@ -363,6 +371,90 @@ class Ctx:
     def css_text(self) -> str:
         return self.view("css")
 
+    # -- element context (used by filters to skip quotations, lists, other languages) ----
+    def _build_elements(self) -> List[Tuple[int, int, str, str]]:
+        """(start, end, tag, attrs) of the containers the context filters ask about, sorted by start."""
+        out: List[Tuple[int, int, str, str]] = []
+        if self.kind != "markup":
+            return out
+        mk = self.view("markup")
+        stacks: Dict[str, List[Tuple[int, str]]] = {}
+        for m in CONTEXT_TAGS.finditer(mk):
+            tag = m.group(2).lower()
+            if m.group(1):
+                st = stacks.get(tag)
+                if st:
+                    a, attrs = st.pop()
+                    out.append((a, m.end(), tag, attrs))
+            elif not m.group(3).rstrip().endswith("/"):
+                stacks.setdefault(tag, []).append((m.start(), m.group(3)))
+        for m in ATTR_SCOPED.finditer(mk):
+            tag = m.group(1).lower()
+            if tag in CONTEXT_TAG_NAMES or m.group(2).rstrip().endswith("/"):
+                continue
+            if tag == "html":
+                out.append((0, len(mk), tag, m.group(2)))
+                continue
+            depth, end = 1, m.end()
+            for t in re.finditer(r"<(/?)%s\b[^>]*>" % re.escape(tag), mk[m.end():m.end() + 60000], re.I):
+                depth += -1 if t.group(1) else 1
+                if depth == 0:
+                    end = m.end() + t.end()
+                    break
+            out.append((m.start(), end, tag, m.group(2)))
+        out.sort()
+        return out
+
+    def containers(self, off: int) -> List[Tuple[int, int, str, str]]:
+        """Elements that contain off, outermost first."""
+        res = []
+        for el in self.view("elements"):
+            if el[0] > off:
+                break
+            if off < el[1]:
+                res.append(el)
+        return res
+
+    def inside(self, off: int, tags: Iterable[str]) -> bool:
+        tags = set(tags)
+        return any(el[2] in tags for el in self.containers(off))
+
+    def in_quotation(self, off: int) -> bool:
+        """Inside <blockquote>, <q>, <cite>, a <figure> with a <figcaption>, or an itemprop=reviewBody element:
+        someone else's words, which the copy and typography rules should not judge."""
+        mk = self.view("markup")
+        for a, b, tag, attrs in self.containers(off):
+            if tag in QUOTE_TAGS or REVIEW_ATTR.search(attrs):
+                return True
+            if tag == "figure" and "<figcaption" in mk[a:b].lower():
+                return True
+        return False
+
+    def lang_at(self, off: int) -> str:
+        """Language of the innermost element with a lang attribute around off ("" when unknown)."""
+        lang = ""
+        for el in self.containers(off):
+            m = LANG_ATTR.search(el[3])
+            if m:
+                lang = m.group(1).lower()
+        return lang
+
+    def is_english(self, off: int) -> bool:
+        """The word lists are English: true for English or unmarked text."""
+        lang = self.lang_at(off)
+        return not lang or lang.split("-")[0] == "en"
+
+    def foreign(self, off: int) -> bool:
+        """Text marked with a language other than the document's own."""
+        lang, doc = self.lang_at(off), self.lang_at(0)
+        return bool(lang and doc and lang.split("-")[0] != doc.split("-")[0])
+
+    def skip(self, reason: str) -> bool:
+        """Count a finding a context filter dropped (reported as 'skipped'); always returns False."""
+        key = (self.rule_id, reason)
+        self.skipped[key] = self.skipped.get(key, 0) + 1
+        return False
+
 
 # --------------------------------------------------------------------------
 # Rule model
@@ -413,6 +505,7 @@ def views_for(ctx: Ctx, scope: str) -> List[str]:
 
 
 def run_rule(ctx: Ctx, rule: Rule) -> None:
+    ctx.rule_id = rule.id
     for p in rule.pats:
         if p.kinds and ctx.kind not in p.kinds:
             continue
@@ -472,9 +565,35 @@ def flt_radius_large(m, ctx, v):
     return 24 <= px <= 96
 
 
+def flt_not_quote(m, ctx, v):
+    """Drop matches inside a quotation (a review, a judge's comment): the words are not the site's own."""
+    return ctx.skip("in a quotation") if ctx.in_quotation(m.start()) else True
+
+
+def flt_copy_en(m, ctx, v):
+    """English word lists only judge English or unmarked text that is not a quotation."""
+    if ctx.in_quotation(m.start()):
+        return ctx.skip("in a quotation")
+    if not ctx.is_english(m.start()):
+        return ctx.skip("in another language")
+    return True
+
+
+QUOTE_SEL = re.compile(r"(?:^|[\s,>+~])(?:blockquote|q|cite|em|i|address|dfn|var)(?![\w-])", re.I)
+
+
+def flt_css_italic(m, ctx, v):
+    blk = ctx.block_at(m.start())
+    if blk and QUOTE_SEL.search(blk[2]):
+        return ctx.skip("on a quotation or emphasis selector")
+    return True
+
+
 def flt_real(m, ctx, v):
     tail = v[m.end():m.end() + 14].lower()
-    return not re.match(r"[- ]?(?:estate|time|numbers?|property|madrid|id\b)", tail)
+    if re.match(r"[- ]?(?:estate|time|numbers?|property|madrid|id\b)", tail):
+        return False
+    return flt_copy_en(m, ctx, v)
 
 
 # A plain link is not a source: hero stats usually sit next to the call-to-action buttons.
@@ -493,6 +612,8 @@ PRODUCT_BEFORE = re.compile(
 
 
 def flt_stat(m, ctx, v):
+    if ctx.in_quotation(m.start()):
+        return ctx.skip("in a quotation")
     a, b = max(0, m.start() - 250), min(len(ctx.raw), m.end() + 250)
     if SOURCE_NEAR.search(ctx.raw[a:b]):
         return False
@@ -504,9 +625,22 @@ def flt_stat(m, ctx, v):
     return True
 
 
+PCT_SUFFIX = re.compile(r"-?[a-zà-ɏ]", re.I)   # Hungarian and similar: 100%-os, 100%ig, 50%-kal
+SCORE_WORDS = re.compile(r"\b(?:score[sd]?|scoring|result|points?|grade|rating|marks?|pontsz\w*|eredmény\w*)\b", re.I)
+
+
 def flt_percent(m, ctx, v):
     if not flt_stat(m, ctx, v):
         return False
+    if PCT_SUFFIX.match(v, m.end()):
+        return ctx.skip("percent with a case suffix")
+    if ctx.inside(m.start(), ("dd", "dt", "td", "th")):
+        return ctx.skip("definition or table value")
+    sent_a = max(v.rfind(".", 0, m.start()), v.rfind("\n", 0, m.start()), m.start() - 160) + 1
+    sent_b = v.find(".", m.end())
+    sent = v[sent_a:sent_b if 0 <= sent_b < m.end() + 160 else m.end() + 160]
+    if SCORE_WORDS.search(sent):
+        return ctx.skip("scoring rule, not a claim")
     near = v[max(0, m.start() - 40):m.end() + 50].lower()
     if re.search(r"uptime|satisf|faster|increase|growth|accura|success|guarantee|customers|users|of (?:our|all)|"
                  r"improv|reduc|boost|saved|savings|roi|retention|conversion", near):
@@ -526,7 +660,22 @@ def flt_solid_border(m, ctx, v):
         return "high"
     if re.match(r"\s*var\(\s*--[\w-]*(?:accent|primary|brand|color|theme|secondary)", seg, re.I):
         return "high"
+    blk = ctx.block_at(m.start())
+    if blk and re.search(r"(?:^|[\s,>+~])(?:blockquote|q)(?![\w-])", blk[2], re.I):
+        return ctx.skip("quotation bar without an accent colour")
     return "medium"
+
+
+def flt_css_quote_bar(m, ctx, v):
+    blk = ctx.block_at(m.start())
+    if blk and re.search(r"(?:^|[\s,>+~])(?:blockquote|q)(?![\w-])", blk[2], re.I):
+        return ctx.skip("quotation bar without an accent colour")
+    return True
+
+
+def flt_border_width(m, ctx, v):
+    """A width-only left border (no colour token) on a quotation is the standard quote bar."""
+    return ctx.skip("quotation bar without an accent colour") if ctx.in_quotation(m.start()) else True
 
 
 def check_pills(ctx: Ctx, rule: Rule) -> None:
@@ -672,6 +821,7 @@ FILLER = re.compile(
     r"game-?chang(?:er|ing)|cutting-edge|next-level|supercharge|revolutioni[sz]e|leverage|empower(?:s|ing)?|delve|tapestry|"
     r"navigate the (?:complexities|landscape)|world-class|best-in-class|all-in-one|effortless(?:ly)?)\b", re.I)
 STOP = set("the a an and or of to in for with on at by your our you we is are be it this that from as".split())
+WORD_RX = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?")   # letters in any script, so accented words stay whole
 
 
 def check_verbose(ctx: Ctx, rule: Rule) -> None:
@@ -681,11 +831,22 @@ def check_verbose(ctx: Ctx, rule: Rule) -> None:
     for m in re.finditer(r"<p\b[^>]*>([\s\S]*?)</p>", mk, re.I):
         txt = re.sub(r"<[^>]+>|\{[^{}]*\}", " ", m.group(1))
         words = len(txt.split())
-        if words >= 110:
+        if words < 110:
+            continue
+        if ctx.inside(m.start(), ("details",)):
+            ctx.skip("in collapsed <details>")
+        elif ctx.in_quotation(m.start()):
+            ctx.skip("in a quotation")
+        elif ctx.foreign(m.start() + 2):
+            ctx.skip("in another language")
+        else:
             ctx.emit(rule.id, m.start(), "low", "very long paragraph (%d words); check for padding" % words)
     for m in re.finditer(r"<h([1-3])\b[^>]*>([\s\S]*?)</h\1>\s*<p\b[^>]*>([\s\S]*?)</p>", mk, re.I):
-        h = {w for w in re.findall(r"[a-z']+", re.sub(r"<[^>]+>", " ", m.group(2)).lower()) if w not in STOP}
-        p = {w for w in re.findall(r"[a-z']+", re.sub(r"<[^>]+>", " ", m.group(3)).lower()) if w not in STOP}
+        # English drops its stop words; other languages keep words of 4+ letters, which removes most
+        # articles and conjunctions without a word list per language.
+        keep = (lambda w: w not in STOP) if ctx.is_english(m.start(3)) else (lambda w: len(w) >= 4)
+        h = {w for w in WORD_RX.findall(re.sub(r"<[^>]+>", " ", m.group(2)).lower()) if keep(w)}
+        p = {w for w in WORD_RX.findall(re.sub(r"<[^>]+>", " ", m.group(3)).lower()) if keep(w)}
         if len(h) >= 3 and len(h & p) / float(len(h)) >= 0.75:
             ctx.emit(rule.id, m.start(), "low", "paragraph restates the heading above it (%d%% word overlap)" % int(100 * len(h & p) / len(h)))
 
@@ -824,13 +985,48 @@ def check_caps(ctx: Ctx, rule: Rule) -> None:
 HERO_SEL = re.compile(r"hero|banner|body|html|:root|section|header|main|page|landing|wrapper|container|\.bg|background|app", re.I)
 
 
+def split_args(s: str) -> List[str]:
+    """Split a CSS function's argument list on top-level commas."""
+    out, depth, cur = [], 0, ""
+    for c in s:
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        if c == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+    return out + [cur.strip()]
+
+
+def solid_gradient(args: List[str]) -> bool:
+    """linear-gradient(90deg, x, x): every colour stop the same colour, so it paints a flat fill."""
+    if args and re.match(r"(?:to\s|-?[\d.]+(?:deg|turn|rad|grad)\b|circle|ellipse|at\s|from\s)", args[0], re.I):
+        args = args[1:]
+    stops = {re.sub(r"\s+-?[\d.]+(?:%|px|r?em)?(?:\s+-?[\d.]+(?:%|px|r?em)?)?$", "", a).lower() for a in args}
+    return len(args) >= 2 and len(stops) == 1
+
+
 def check_gradients(ctx: Ctx, rule: Rule) -> None:
     css = ctx.css_text()
     for m in re.finditer(r"(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(", css, re.I):
         if not flt_gradient_colored(m, ctx, css):
             continue
+        j = match_close(css, m.end() - 1, "(", ")", 600)
+        if j > 0 and solid_gradient(split_args(css[m.end():j])):
+            ctx.skip("single-colour gradient (a flat fill)")
+            continue
         blk = ctx.block_at(m.start())
         sel = blk[2] if blk else ""
+        body = css[blk[0]:blk[1]] if blk else ""
+        if re.search(r"background-size\s*:[^;}]*\s(?:[0-4](?:\.\d+)?px|0?\.\d+r?em)\s*(?:[;}]|$)", body, re.I):
+            ctx.skip("hairline or underline drawn with a gradient")
+            continue
+        if m.group(0).lower().startswith("repeating"):
+            ctx.emit(rule.id, m.start(), "low", "repeating gradient (stripe or pattern; check it is not a decorative background)")
+            continue
         prop = css[max(0, m.start() - 60):m.start()]
         is_bg = re.search(r"background(?:-image)?\s*:[^;{}]*$", prop, re.I) is not None
         if blk and is_bg and HERO_SEL.search(sel):
@@ -961,6 +1157,10 @@ def check_icon_cards(ctx: Ctx, rule: Rule) -> None:
 
 
 ABBR = {"mr", "mrs", "ms", "dr", "st", "vs", "inc", "ltd", "no", "fig", "etc"}
+COURTESY = {"thank you", "thanks again", "thanks everyone", "welcome back", "coming soon", "good luck", "see you",
+            "well done", "all done", "no results"}
+# Items in a list, cells, terms and footers are labels, not body copy.
+LABEL_TAGS = ("li", "dd", "dt", "td", "th", "footer", "figcaption")
 
 
 def check_two_word(ctx: Ctx, rule: Rule) -> None:
@@ -969,10 +1169,23 @@ def check_two_word(ctx: Ctx, rule: Rule) -> None:
         text = m.group(1)
         for s in re.split(r"(?<=[.!?])\s+", text.strip()):
             words = s.rstrip(".!?").split()
-            if (len(words) == 2 and s[-1] in ".!" and words[0][:1].isupper()
+            if not (len(words) == 2 and s[-1] in ".!" and words[0][:1].isupper()
                     and all(re.fullmatch(r"[A-Za-z][A-Za-z'\u2019-]*", w) for w in words)
                     and words[0].lower() not in ABBR):
-                hits.append((m.start(1) + max(0, text.find(s)), s))
+                continue
+            off = m.start(1) + max(0, text.find(s))
+            if len(words[1]) == 1 and words[1].isupper():
+                ctx.skip("name with an initial")
+            elif " ".join(words).lower() in COURTESY:
+                ctx.skip("courtesy phrase")
+            elif ctx.inside(off, LABEL_TAGS):
+                ctx.skip("in a list item, table cell or footer")
+            elif ctx.in_quotation(off):
+                ctx.skip("in a quotation")
+            elif not ctx.is_english(off):
+                ctx.skip("in another language")
+            else:
+                hits.append((off, s))
     for m in re.finditer(r"(?<=[\"'`])[A-Z][A-Za-z'\u2019-]*\s[A-Za-z][A-Za-z'\u2019-]*[.!](?=[\"'`])", ctx.view("strings") or ""):
         hits.append((m.start(), m.group(0)))
     if hits:
@@ -983,6 +1196,10 @@ def check_two_word(ctx: Ctx, rule: Rule) -> None:
 
 HEAD_RX = re.compile(r"<h([1-3])\b[^>]*>([\s\S]*?)</h\1\s*>", re.I)
 TITLE_ABBR = re.compile(r"\b(?:Inc|Ltd|Co|Corp|Dr|Mr|Ms|St|vs|etc|No)\.$")
+def ends_with_initial(t: str) -> bool:
+    """'Gergely S.', '1. Lóránd K.': a name whose last word is one capital letter and a period."""
+    parts = t.split()
+    return len(parts) >= 2 and len(parts[-1]) == 2 and parts[-1][0].isalpha() and parts[-1][0].isupper()
 
 
 def check_heading_periods(ctx: Ctx, rule: Rule) -> None:
@@ -991,6 +1208,9 @@ def check_heading_periods(ctx: Ctx, rule: Rule) -> None:
         inner = re.sub(r"\{\{[\s\S]*?\}\}|\{[^{}]*\}|<\?[\s\S]*?\?>|<%[\s\S]*?%>|<[^>]+>", "", m.group(2))
         t = " ".join(html.unescape(inner).split())
         if len(t) >= 3 and t.endswith(".") and not t.endswith("..") and not TITLE_ABBR.search(t):
+            if ends_with_initial(t):
+                ctx.skip("name with an initial")
+                continue
             ctx.emit(rule.id, m.start(), "high" if m.group(1) in "12" else "medium", "h%s ends with a period: %r" % (m.group(1), t[-40:]))
     for m in re.finditer(r"<title\b[^>]*>([^<{]*)</title>", mk, re.I):
         t = m.group(1).strip()
@@ -1011,10 +1231,22 @@ def check_scroll_reveal(ctx: Ctx, rule: Rule) -> None:
                      "IntersectionObserver toggling visibility classes/opacity (scroll reveal)")
         else:
             ctx.emit(rule.id, m.start(), "low", "IntersectionObserver in use; confirm it is not a scroll-reveal effect")
+    observer = bool(re.search(r"IntersectionObserver", scr or ""))
     for a, b in ctx.class_spans():
         base = [t for t in ctx.raw[a:b].split() if ":" not in t]
-        if "opacity-0" in base and any(re.match(r"(?:translate-y-|translate-x-|scale-9|blur-sm|transition|duration-)", t) for t in base):
-            ctx.emit(rule.id, a, "medium", "opacity-0 entrance state with transform/transition utilities (reveal-on-scroll pattern)")
+        if "opacity-0" not in base:
+            continue
+        # translate-x/y-1/2 centres an element (with left-1/2 / top-1/2); it is not an entrance offset
+        moves = [t for t in base if re.match(r"-?(?:translate-[xy]-(?!1/2(?![\w/]))|scale-9|blur-sm)", t)]
+        fades = [t for t in base if re.match(r"(?:transition|duration-)", t)]
+        if "pointer-events-none" in base:
+            ctx.skip("hidden interactive control (toggled, not revealed on scroll)")
+        elif moves:
+            ctx.emit(rule.id, a, "high" if observer else "medium",
+                     "opacity-0 entrance state with a transform offset (reveal-on-scroll pattern)")
+        elif fades:
+            ctx.emit(rule.id, a, "medium" if observer else "low",
+                     "opacity-0 with a transition; check whether it is revealed on scroll or toggled")
 
 
 # --------------------------------------------------------------------------
@@ -1056,10 +1288,10 @@ RULES: List[Rule] = [
     Rule("SLOP-03", "Excessive italics", "Typography", "low",
          "Do not italicize body copy, blurbs or pull-quotes as decoration.",
          "Use regular weight; reserve italics for a genuine quotation or a title of a work.",
-         [P("css", r"font-?style[\"']?\s*:\s*[\"']?italic", "low", "font-style: italic", min_count=3),
-          P("tw", TW(r"italic"), "low", "italic utility", min_count=3),
+         [P("css", r"font-?style[\"']?\s*:\s*[\"']?italic", "low", "font-style: italic", min_count=3, flt=flt_css_italic),
+          P("tw", TW(r"italic"), "low", "italic utility", min_count=3, flt=flt_not_quote),
           P("markup", r"<(?:em|i)\b(?![^>]*(?:class|className)\s*=\s*[\"'][^\"']*(?:\bfa\b|\bfa-|\bfas\b|\bfar\b|\bfab\b|\bbi\b|\bbi-|icon|material|lucide|\bri-|\bti-))[^>]*>",
-            "low", "<em>/<i> used many times", min_count=6)]),
+            "low", "<em>/<i> used many times", min_count=6, flt=flt_not_quote)]),
     Rule("SLOP-04", "One italic word in the headline", "Typography", "high",
          "Do not italicize a single word or phrase inside a heading for emphasis.",
          "Set the whole heading in one style; emphasize with weight or rewrite the line.",
@@ -1197,8 +1429,8 @@ RULES: List[Rule] = [
          "Do not accent quotes, cards or callouts with a coloured left border.",
          "Use spacing, typography or a quotation mark; if framed, use a full neutral border or none.",
          [P("css", r"border-?(?:left|inline-start)[\"']?\s*:\s*[\"']?\s*(?:[2-9]|\d{2,})(?:\.\d+)?px\s+solid\s*", "medium", "thick solid left border", flt=flt_solid_border),
-          P("css", r"border-(?:left|inline-start)-width\s*:\s*(?:[3-9]|\d{2,})px", "low", "thick left border width"),
-          P("tw", TW(r"border-l-(?:[2-9]|\d{2,}|\[\d+px\])"), "medium", "border-l-2+ accent utility"),
+          P("css", r"border-(?:left|inline-start)-width\s*:\s*(?:[3-9]|\d{2,})px", "low", "thick left border width", flt=flt_css_quote_bar),
+          P("tw", TW(r"border-l-(?:[2-9]|\d{2,}|\[\d+px\])"), "medium", "border-l-2+ accent utility", flt=flt_border_width),
           P("tw", TW(r"border-l-(?:[a-z]+-\d{2,3}|primary|accent|brand)(?:/\d+)?"), "high", "coloured left border utility")]),
 
     # ---- Iconography & decoration -------------------------------------------
@@ -1225,7 +1457,7 @@ RULES: List[Rule] = [
     Rule("SLOP-28", "Pulsing green dots", "Iconography & decoration", "high",
          "Do not show a pulsing or decorative green status dot.",
          "If a status is real use a static label ('Live', 'Online'); if not, omit the dot.",
-         [P("css", r"@keyframes\s+[\w-]*(?:pulse|ping|beacon|blink)[\w-]*", "low", "pulse/ping keyframes (check whether they animate a status dot)"),
+         [P("css", r"@keyframes\s+(?![\w-]*(?:skel|shimmer|load|spin|placeholder))[\w-]*(?:pulse|ping|beacon|blink)[\w-]*", "low", "pulse/ping keyframes (check whether they animate a status dot)"),
           P("css", r"\.[\w-]*(?:pulse-?dot|dot-?pulse|live-?dot|status-?dot|online-?dot|pulsing)[\w-]*\s*[{,]", "medium", "pulsing/status dot class")],
          check_pulse_dot),
     Rule("SLOP-23", "Arrows on every button", "Iconography & decoration", "medium",
@@ -1251,7 +1483,7 @@ RULES: List[Rule] = [
     Rule("SLOP-12", "Verbose, redundant text", "Copy", "low",
          "Do not restate the heading in the paragraph or stack kicker, heading, tagline and body that say the same thing.",
          "One heading, one sentence; move long help or FAQ to its own page.",
-         [P("copy", FILLER, "low", "AI-style filler phrase", min_count=3)],
+         [P("copy", FILLER, "low", "AI-style filler phrase", min_count=3, flt=flt_copy_en)],
          check_verbose, heuristic=True),
     Rule("SLOP-27", "The word \"quiet\"", "Copy", "medium",
          "Do not use \"quiet\" (or vibe synonyms) in UI copy.",
@@ -1263,7 +1495,7 @@ RULES: List[Rule] = [
          "Do not use \"real\", \"really\" or \"truly\" as intensifiers or authenticity signals.",
          "Delete the intensifier or name the specific fact.",
          [P("copy", r"\breal(?:ly)?\b", "medium", "the word 'real'/'really'", flt=flt_real),
-          P("copy", r"\b(?:truly|genuine(?:ly)?|authentic(?:ally)?)\b", "low", "authenticity filler (truly/genuine/authentic)")]),
+          P("copy", r"\b(?:truly|genuine(?:ly)?|authentic(?:ally)?)\b", "low", "authenticity filler (truly/genuine/authentic)", flt=flt_copy_en)]),
     Rule("SLOP-33", "Made-up stats", "Copy", "medium",
          "Do not publish impressive numbers that are unsourced, rounded for effect or invented.",
          "Use only figures you can source; put the source and as-of date next to the number, or omit it.",
@@ -1359,6 +1591,7 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
     active = [r for r in RULES if r.id not in rule_ignore and LEVELS[r.severity] >= LEVELS[min_severity]]
     findings: List[Finding] = []
     by_kind: Dict[str, int] = {}
+    skipped: Dict[str, Dict[str, int]] = {}   # rule -> reason -> matches a context filter dropped
     scanned = 0
     targets = list(iter_files(path, globs))
     # First pass: grid classes from every stylesheet and <style> block, so a card row styled
@@ -1385,6 +1618,9 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
             except Exception as exc:  # a broken heuristic must never abort the scan
                 sys.stderr.write("warning: %s failed on %s: %s\n" % (rule.id, rel, exc))
         findings.extend(ctx.findings)
+        for (rid, why), n in ctx.skipped.items():
+            skipped.setdefault(rid, {})
+            skipped[rid][why] = skipped[rid].get(why, 0) + n
     findings = [f for f in dedupe(findings) if LEVELS[f.confidence] >= LEVELS[min_confidence]]
     indicators = []
     total_w = sum(SEV_WEIGHT[r.severity] for r in active) or 1
@@ -1406,7 +1642,8 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
         "files_scanned": scanned, "files_by_extension": dict(sorted(by_kind.items())),
         "filters": {"min_severity": min_severity, "min_confidence": min_confidence, "ignore": ignore},
         "summary": {"indicators_checked": len(active), "indicators_tripped": tripped,
-                    "total_findings": len(findings), "score": int(round(100.0 * got / total_w))},
+                    "total_findings": len(findings), "score": int(round(100.0 * got / total_w)),
+                    "skipped": {k: dict(sorted(v.items())) for k, v in sorted(skipped.items())}},
         "indicators": indicators,
         "findings": [f.__dict__ for f in findings],
     }
@@ -1457,6 +1694,12 @@ def render_md(res: dict, max_per_rule: int = 8) -> str:
             out.append("- `%s:%d` [%s] %s\n  `%s`" % (f["file"], f["line"], f["confidence"], f["message"], f["snippet"].replace("`", "'")))
         if len(fs) > max_per_rule:
             out.append("- ... and %d more (use --format json for the full list)" % (len(fs) - max_per_rule))
+        out.append("")
+    if s.get("skipped"):
+        out.append("## Skipped by context\n")
+        out.append("Matches dropped because of where they sit (not counted above):\n")
+        for rid, reasons in s["skipped"].items():
+            out.append("- %s: %s" % (rid, ", ".join("%d %s" % (n, why) for why, n in reasons.items())))
         out.append("")
     clean = [i["id"] for i in res["indicators"] if not i["tripped"]]
     if clean:

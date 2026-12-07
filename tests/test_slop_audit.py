@@ -181,5 +181,94 @@ class Detection(unittest.TestCase):
         self.assertNotIn("SLOP-23", self.audit_html(one))
 
 
+def audit_page(body, head=""):
+    """Tripped rules for one English page with this <head> extra and <body> content."""
+    with tempfile.TemporaryDirectory() as d:
+        write(os.path.join(d, "index.html"),
+              '<!doctype html><html lang="en"><head><title>T</title>%s</head><body>\n%s\n</body></html>\n' % (head, body))
+        return tripped(slop.audit(d))
+
+
+class FalsePositives(unittest.TestCase):
+    """Each known false positive sits next to a true positive of the same rule, so a filter that
+    goes too far fails here as surely as one that goes missing."""
+
+    def test_fixture_leaves_only_the_brand_colour(self):
+        res = slop.audit(os.path.join(FIX, "false-positives"))
+        self.assertEqual(tripped(res), {"SLOP-25"})
+        for rid in ("SLOP-03", "SLOP-12", "SLOP-21", "SLOP-22", "SLOP-30", "SLOP-32", "SLOP-33", "SLOP-34", "SLOP-35"):
+            self.assertIn(rid, res["summary"]["skipped"], rid)
+
+    def test_italics_in_quotations(self):
+        quote = '<blockquote class="italic"><p>Good.</p></blockquote>\n' * 3
+        self.assertNotIn("SLOP-03", audit_page(quote))
+        self.assertIn("SLOP-03", audit_page('<p class="italic">Our story.</p>\n' * 3))
+
+    def test_quote_bar_versus_accent_border(self):
+        self.assertNotIn("SLOP-30", audit_page('<blockquote class="border-l-4 pl-4"><p>Good work.</p></blockquote>'))
+        self.assertIn("SLOP-30", audit_page('<blockquote class="border-l-4 border-l-orange-500"><p>Good work.</p></blockquote>'))
+        self.assertIn("SLOP-30", audit_page('<div class="border-l-4 pl-4"><p>Callout.</p></div>'))
+
+    def test_real_in_quotes_and_other_languages(self):
+        self.assertNotIn("SLOP-32", audit_page("<blockquote><p>It is really pretty.</p></blockquote>"))
+        self.assertNotIn("SLOP-32", audit_page('<p lang="hu">Ez truly egy idézet.</p>'))
+        self.assertIn("SLOP-32", audit_page("<p>It is really pretty.</p>"))
+
+    def test_percent_score_rules_and_suffixes(self):
+        self.assertNotIn("SLOP-33", audit_page("<p>The best possible score is a 100% result in every category.</p>"))
+        self.assertNotIn("SLOP-33", audit_page('<p lang="hu">A 100%-os teljesítéshez minden lépés kell.</p>'))
+        self.assertIn("SLOP-33", audit_page("<p>Payments arrive 50% faster.</p>"))
+
+    def test_heading_with_an_initial(self):
+        self.assertNotIn("SLOP-22", audit_page("<h2>1. Ábel K.</h2>"))
+        self.assertIn("SLOP-22", audit_page("<h2>Ship it today.</h2>"))
+
+    def test_two_words_in_labels_and_names(self):
+        self.assertNotIn("SLOP-34", audit_page("<ul><li>First version.</li></ul><footer><p>Thank you!</p></footer><p>Zsófia S.</p>"))
+        self.assertIn("SLOP-34", audit_page("<p>Zero effort.</p>"))
+
+    def test_loader_keyframes(self):
+        css = "<style>@keyframes %s { 50%% { opacity: .4 } }</style>"
+        self.assertNotIn("SLOP-28", audit_page("<p>x</p>", css % "skel-pulse"))
+        self.assertIn("SLOP-28", audit_page("<p>x</p>", css % "pulse"))
+
+    def test_centering_toggle_is_not_a_scroll_reveal(self):
+        toggle = '<button class="absolute left-1/2 -translate-x-1/2 opacity-0 pointer-events-none transition-opacity">v</button>'
+        self.assertNotIn("SLOP-35", audit_page(toggle))
+        self.assertNotIn("SLOP-35", audit_page('<div class="opacity-0 -translate-y-1/2 top-1/2"></div>'))
+        self.assertIn("SLOP-35", audit_page('<section class="opacity-0 translate-y-8 transition duration-700">Hi</section>'))
+
+    def test_flat_and_hairline_gradients(self):
+        css = "<style>.a { background-image: %s; %s }</style>"
+        self.assertNotIn("SLOP-21", audit_page("<p>x</p>", css % ("linear-gradient(90deg, var(--gold), var(--gold))", "")))
+        self.assertNotIn("SLOP-21", audit_page("<p>x</p>", css % ("linear-gradient(90deg, red, orange)", "background-size: 100% 2px;")))
+        self.assertIn("SLOP-21", audit_page("<p>x</p>", css % ("linear-gradient(90deg, red, orange)", "")))
+
+    def test_long_text_in_details_or_another_language(self):
+        long_p = "<p%s>" + "word " * 130 + "</p>"
+        self.assertNotIn("SLOP-12", audit_page("<details><summary>Notes</summary>%s</details>" % (long_p % "")))
+        self.assertNotIn("SLOP-12", audit_page(long_p % ' lang="hu"'))
+        self.assertIn("SLOP-12", audit_page(long_p % ""))
+
+    def test_accented_words_stay_whole(self):
+        self.assertEqual(slop.WORD_RX.findall("miniatúra első lépésben"), ["miniatúra", "első", "lépésben"])
+
+
+class DocsInSync(unittest.TestCase):
+    def test_rule_count_matches_the_docs(self):
+        n = len(slop.RULES)
+        for name in ("README.md", "SKILL.md"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+                self.assertIn("%d " % n, fh.read(), name)
+        listed = [l for l in run_cli("--list-rules").stdout.splitlines() if l.startswith("SLOP-")]
+        self.assertEqual(len(listed), n)
+
+    def test_reference_has_a_section_per_rule(self):
+        with open(os.path.join(ROOT, "references", "slop-indicators.md"), encoding="utf-8") as fh:
+            ref = fh.read()
+        for r in slop.RULES:
+            self.assertRegex(ref, r"(?m)^#+ .*%s\b" % r.id, r.id)
+
+
 if __name__ == "__main__":
     unittest.main()

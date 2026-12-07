@@ -2,7 +2,7 @@
 
 - Path: `tests/fixtures/sloppy`
 - Files scanned: 4 (.css 1, .html 1, .js 1, .jsx 1)
-- Indicators checked: 35 | Tool: slop_audit.py v1.1.0
+- Indicators checked: 35 | Tool: slop_audit.py v1.2.0
 - Filters: min-severity=low, min-confidence=low
 
 ## Summary
@@ -482,6 +482,12 @@ HIGH | 4 finding(s) in 4 file(s) | top confidence: high
   `const io = new IntersectionObserver((entries) => {`
 - `styles.css:25` [high] CSS class hides content until revealed
   `.reveal { opacity: 0; transform: translateY(24px); transition: all .6s; }`
+
+## Skipped by context
+
+Matches dropped because of where they sit (not counted above):
+
+- SLOP-03: 1 on a quotation or emphasis selector
 
 ## How to use this report
 
