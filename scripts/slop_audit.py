@@ -30,7 +30,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -176,6 +176,172 @@ JSX_BRACES = re.compile(r"\{[^{}]*\}")
 ANY_TAG = re.compile(r"<[A-Za-z/!][^>]*>")
 
 
+# --------------------------------------------------------------------------
+# Project config (.slop-audit.json)
+# --------------------------------------------------------------------------
+
+CONFIG_NAME = ".slop-audit.json"
+CONFIG_KEYS = {"lang", "brand", "ignore", "ignore_selectors", "levels"}
+LEVEL_NAMES = ("off", "info", "warn", "error")
+DEFAULT_INFO = {"SLOP-08", "SLOP-09", "SLOP-18"}   # volume heuristics: one line each, never scored
+OPEN_TAG = re.compile(r"<([A-Za-z][\w-]*)\b([^>]*)>")
+SIMPLE_SEL = re.compile(r"([A-Za-z][\w-]*)?((?:\.[\w-]+|#[\w-]+|\[[\w:-]+(?:=\"[^\"\]]*\"|='[^'\]]*'|=[^\]\"'\s]*)?\])*)")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def compile_compound(compound: str):
+    """('tag' or '', test(attrs) -> bool) for a simple selector: tag, .class, #id, [attr], [attr=value]."""
+    m = SIMPLE_SEL.fullmatch(compound)
+    if not compound or not m:
+        raise ConfigError("unsupported selector %r: use tag, .class, #id, [attr] or [attr=value], separated by spaces" % compound)
+    tag = (m.group(1) or "").lower()
+    parts = re.findall(r"\.([\w-]+)|#([\w-]+)|\[([\w:-]+)(?:=[\"']?([^\]\"']*)[\"']?)?\]", m.group(2))
+
+    def test(attrs: str) -> bool:
+        for cls, id_, an, av in parts:
+            if cls and not re.search(r"\bclass(?:Name)?\s*=\s*[\"'][^\"']*(?<![\w-])%s(?![\w-])" % re.escape(cls), attrs):
+                return False
+            if id_ and not re.search(r"\bid\s*=\s*[\"']?%s(?![\w-])" % re.escape(id_), attrs):
+                return False
+            if an:
+                am = re.search(r"(?<![\w:-])%s(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+)))?" % re.escape(an), attrs)
+                if not am or (av and (am.group(1) or am.group(2) or am.group(3) or "") != av):
+                    return False
+        return True
+    return tag, test
+
+
+def norm_color(tok: str) -> str:
+    t = tok.strip().lower().replace(" ", "")
+    if re.fullmatch(r"#[0-9a-f]{3,4}", t):
+        t = "#" + "".join(c * 2 for c in t[1:4])
+    return t[:7] if re.fullmatch(r"#[0-9a-f]{8}", t) else t
+
+
+@dataclass
+class Waiver:
+    rules: Optional[set]   # None = every rule
+    path: str
+    selector: str
+    reason: str
+
+    def applies(self, rule: str, rel: str) -> bool:
+        return (self.rules is None or rule in self.rules) and (not self.path or is_ignored(rel, [self.path]))
+
+
+@dataclass
+class Config:
+    path: str = ""
+    lang: str = ""                       # language of text with no lang attribute
+    allow_colors: set = field(default_factory=set)
+    allow_fonts: List[str] = field(default_factory=list)
+    waivers: List[Waiver] = field(default_factory=list)
+    levels: Dict[str, str] = field(default_factory=dict)
+    notes: List[str] = field(default_factory=list)
+
+
+def parse_config(data: dict, path: str = "", today: str = "") -> Config:
+    """Build a Config from the parsed JSON; raise ConfigError on anything it does not understand."""
+    import datetime
+    today = today or datetime.date.today().isoformat()
+    if not isinstance(data, dict):
+        raise ConfigError("the config must be a JSON object")
+    unknown = sorted(k for k in data if k not in CONFIG_KEYS and not k.startswith("_"))
+    if unknown:
+        raise ConfigError("unknown config key(s): %s (known: %s)" % (", ".join(unknown), ", ".join(sorted(CONFIG_KEYS))))
+    cfg = Config(path=path)
+    lang = data.get("lang", "")
+    lang = lang[0] if isinstance(lang, list) and lang else lang
+    if not isinstance(lang, str):
+        raise ConfigError("lang must be a language code or a list of codes")
+    cfg.lang = lang.lower()
+    brand = data.get("brand", {})
+    if not isinstance(brand, dict) or set(brand) - {"allow_colors", "allow_fonts"}:
+        raise ConfigError("brand takes allow_colors and allow_fonts")
+    cfg.allow_colors = {norm_color(c) for c in brand.get("allow_colors", [])}
+    cfg.allow_fonts = [str(f) for f in brand.get("allow_fonts", [])]
+    for rid, lvl in (data.get("levels") or {}).items():
+        if rid.upper() not in RULES_BY_ID or lvl not in LEVEL_NAMES:
+            raise ConfigError("levels: %r: %r (rule SLOP-01..35, level one of %s)" % (rid, lvl, ", ".join(LEVEL_NAMES)))
+        cfg.levels[rid.upper()] = lvl
+    for sel in data.get("ignore_selectors", []):
+        for c in str(sel).split():
+            compile_compound(c)
+        cfg.waivers.append(Waiver(None, "", str(sel), "ignore_selectors: %s" % sel))
+    for i, item in enumerate(data.get("ignore", [])):
+        if not isinstance(item, dict) or set(item) - {"rule", "path", "selector", "reason", "expires"}:
+            raise ConfigError("ignore[%d]: an object with rule, path, selector, reason, expires" % i)
+        if not (item.get("rule") or item.get("path") or item.get("selector")):
+            raise ConfigError("ignore[%d]: give at least one of rule, path, selector" % i)
+        rules = item.get("rule")
+        rules = None if rules in (None, "", "*") else {r.upper() for r in ([rules] if isinstance(rules, str) else rules)}
+        if rules and rules - set(RULES_BY_ID):
+            raise ConfigError("ignore[%d]: unknown rule %s" % (i, ", ".join(sorted(rules - set(RULES_BY_ID)))))
+        for c in str(item.get("selector", "")).split():
+            compile_compound(c)
+        label = " ".join(x for x in (", ".join(sorted(rules)) if rules else "all rules", item.get("path", ""), item.get("selector", "")) if x)
+        expires = str(item.get("expires", ""))
+        if expires and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", expires):
+            raise ConfigError("ignore[%d]: expires must be YYYY-MM-DD" % i)
+        if expires and expires < today:
+            cfg.notes.append("waiver expired %s, findings reported again: %s" % (expires, label))
+            continue
+        reason = str(item.get("reason", "")).strip()
+        if not reason:
+            cfg.notes.append("waiver without a reason: %s" % label)
+        cfg.waivers.append(Waiver(rules, item.get("path", ""), item.get("selector", ""), reason or "no reason given"))
+    return cfg
+
+
+def find_config(scan_path: str) -> str:
+    """Look for .slop-audit.json in the scanned folder and its parents, up to the repository root."""
+    d = os.path.abspath(scan_path if os.path.isdir(scan_path) else os.path.dirname(scan_path) or ".")
+    while True:
+        cand = os.path.join(d, CONFIG_NAME)
+        if os.path.isfile(cand):
+            return cand
+        parent = os.path.dirname(d)
+        if os.path.isdir(os.path.join(d, ".git")) or parent == d:
+            return ""
+        d = parent
+
+
+def load_config(spec, scan_path: str, today: str = "") -> Config:
+    """spec: None = look for .slop-audit.json, False = none, a path, or an already parsed dict."""
+    if spec is False:
+        return Config()
+    if isinstance(spec, dict):
+        return parse_config(spec, "", today)
+    path = spec or find_config(scan_path)
+    if not path:
+        return Config()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ConfigError("cannot read %s: %s" % (path, exc))
+    return parse_config(data, path, today)
+
+
+def config_waiver(f: "Finding", cfg: Config) -> str:
+    """Reason a finding is waived by a path/rule entry or the brand allowlist ('' if it is not)."""
+    for w in cfg.waivers:
+        if not w.selector and w.applies(f.rule, f.file):
+            return w.reason
+    if f.rule == "SLOP-25" and cfg.allow_colors:
+        cols = {norm_color(c) for c in COLOR_RX.findall(f.message)} or {norm_color(c) for c in COLOR_RX.findall(f.snippet)}
+        if cols and cols <= cfg.allow_colors:
+            return "brand colour (allow_colors)"
+    if f.rule in ("SLOP-05", "SLOP-19") and cfg.allow_fonts:
+        text = (f.message + " " + f.snippet).lower()
+        if any(font.lower() in text for font in cfg.allow_fonts):
+            return "brand font (allow_fonts)"
+    return ""
+
+
 @dataclass
 class Finding:
     rule: str
@@ -184,10 +350,12 @@ class Finding:
     confidence: str
     message: str
     snippet: str
+    tier: str = ""      # scored | review | info | waived (set after the scan)
+    note: str = ""      # why a finding is waived
 
 
 class Ctx:
-    def __init__(self, rel: str, ext: str, raw: str):
+    def __init__(self, rel: str, ext: str, raw: str, cfg: Optional["Config"] = None):
         self.rel = rel
         self.ext = ext
         self.raw = raw
@@ -203,6 +371,7 @@ class Ctx:
         self.grid_classes: set = set()   # 3/4-column grid classes defined anywhere in the project
         self.rule_id = ""                # rule being run, for the skipped counter
         self.skipped: Dict[Tuple[str, str], int] = {}
+        self.cfg = cfg or Config()
         head = raw[:2000]
         m = re.search(r"slop-ignore-file(?:\s*[:=]?\s*((?:SLOP-\d+[,\s]*)+))?", head, re.I)
         self.file_ignore: Optional[set] = None
@@ -238,7 +407,45 @@ class Ctx:
     def emit(self, rule: str, off: int, conf: str, msg: str) -> None:
         if self.suppressed(rule, off):
             return
-        self.findings.append(Finding(rule, self.rel, self.line_of(off), conf, msg, self.snippet(off)))
+        f = Finding(rule, self.rel, self.line_of(off), conf, msg, self.snippet(off))
+        why = self.selector_waiver(rule, off)
+        if why:
+            f.tier, f.note = "waived", why
+        self.findings.append(f)
+
+    # -- config selectors (ignore_selectors and ignore entries with a selector) ----
+    def selector_spans(self, compound: str) -> List[Tuple[int, int]]:
+        """Extents of the elements matching one simple selector such as 'p', '.note', 'div[data-ugc]'."""
+        key = "sel:" + compound
+        if key not in self._cache:
+            spans: List[Tuple[int, int]] = []
+            if self.kind == "markup":
+                tag, test = compile_compound(compound)
+                mk = self.view("markup")
+                for m in OPEN_TAG.finditer(mk):
+                    name = m.group(1).lower()
+                    if (tag and name != tag) or not test(m.group(2)):
+                        continue
+                    depth, end = 1, m.end()
+                    if not m.group(2).rstrip().endswith("/"):
+                        for t in re.finditer(r"<(/?)%s\b[^>]*>" % re.escape(name), mk[m.end():m.end() + 60000], re.I):
+                            depth += -1 if t.group(1) else 1
+                            if depth == 0:
+                                end = m.end() + t.end()
+                                break
+                    spans.append((m.start(), end))
+            self._cache[key] = spans
+        return self._cache[key]  # type: ignore[return-value]
+
+    def matches_selector(self, off: int, selector: str) -> bool:
+        """Every compound of a descendant selector ('details p') has an element around off (order not checked)."""
+        return all(any(a <= off < b for a, b in self.selector_spans(c)) for c in selector.split())
+
+    def selector_waiver(self, rule: str, off: int) -> str:
+        for w in self.cfg.waivers:
+            if w.selector and w.applies(rule, self.rel) and self.matches_selector(off, w.selector):
+                return w.reason
+        return ""
 
     # -- views ---------------------------------------------------------
     def view(self, name: str):
@@ -437,7 +644,7 @@ class Ctx:
             m = LANG_ATTR.search(el[3])
             if m:
                 lang = m.group(1).lower()
-        return lang
+        return lang or self.cfg.lang
 
     def is_english(self, off: int) -> bool:
         """The word lists are English: true for English or unmarked text."""
@@ -1578,15 +1785,59 @@ def dedupe(findings: List[Finding]) -> List[Finding]:
     best: Dict[Tuple[str, str, int], Finding] = {}
     for f in findings:
         k = (f.rule, f.file, f.line)
-        if k not in best or LEVELS[f.confidence] > LEVELS[best[k].confidence]:
+        # a live finding beats a waived one on the same line, then the higher confidence wins
+        rank = lambda x: (x.tier != "waived", LEVELS[x.confidence])  # noqa: E731
+        if k not in best or rank(f) > rank(best[k]):
             best[k] = f
     return sorted(best.values(), key=lambda f: (f.rule, f.file, f.line))
 
 
-def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "low", min_confidence: str = "low") -> dict:
-    """Scan path and return a result dict (the same data the JSON report holds)."""
+def classify(findings: List[Finding], cfg: Config) -> None:
+    """Give every finding its tier: waived (config), info (volume heuristics), review (heuristic or
+    low confidence) or scored (everything the score and verdict rest on)."""
+    for f in findings:
+        if f.tier == "waived":
+            continue
+        why = config_waiver(f, cfg)
+        if why:
+            f.tier, f.note = "waived", why
+            continue
+        lvl = cfg.levels.get(f.rule, "")
+        if lvl == "info" or (not lvl and f.rule in DEFAULT_INFO):
+            f.tier = "info"
+        elif lvl == "error":
+            f.tier = "scored"
+        elif RULES_BY_ID[f.rule].heuristic or f.confidence == "low":
+            f.tier = "review"
+        else:
+            f.tier = "scored"
+
+
+def group_findings(findings: List[Finding]) -> List[dict]:
+    """One entry per (rule, tier, snippet): shared headers and footers are listed once with every place they occur."""
+    groups: Dict[Tuple[str, str, str], dict] = {}
+    for f in findings:
+        key = (f.rule, f.tier, " ".join(f.snippet.split()))
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {"rule": f.rule, "tier": f.tier, "confidence": f.confidence, "message": f.message,
+                               "snippet": f.snippet, "note": f.note, "locations": []}
+        elif LEVELS[f.confidence] > LEVELS[g["confidence"]]:
+            g["confidence"], g["message"] = f.confidence, f.message
+        g["locations"].append("%s:%d" % (f.file, f.line))
+    return sorted(groups.values(), key=lambda g: (g["rule"], -LEVELS[g["confidence"]], -len(g["locations"]), g["locations"][0]))
+
+
+def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "low", min_confidence: str = "low",
+          config=None, today: str = "") -> dict:
+    """Scan path and return a result dict (the same data the JSON report holds).
+
+    config: None looks for .slop-audit.json from path upwards, False uses none, a str is a config file,
+    a dict is an already parsed config. Raises ConfigError for a config it cannot use."""
+    cfg = load_config(config, path, today)
     ignore = ignore or []
     rule_ignore = {x.upper() for x in ignore if re.fullmatch(r"(?i)slop-\d+", x)}
+    rule_ignore |= {rid for rid, lvl in cfg.levels.items() if lvl == "off"}
     globs = [x for x in ignore if x.upper() not in rule_ignore]
     active = [r for r in RULES if r.id not in rule_ignore and LEVELS[r.severity] >= LEVELS[min_severity]]
     findings: List[Finding] = []
@@ -1608,7 +1859,7 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
         if raw is None:
             continue
         ext = os.path.splitext(full)[1].lower()
-        ctx = Ctx(rel, ext, raw)
+        ctx = Ctx(rel, ext, raw, cfg)
         ctx.grid_classes = grid_classes
         scanned += 1
         by_kind[ext] = by_kind.get(ext, 0) + 1
@@ -1622,29 +1873,53 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
             skipped.setdefault(rid, {})
             skipped[rid][why] = skipped[rid].get(why, 0) + n
     findings = [f for f in dedupe(findings) if LEVELS[f.confidence] >= LEVELS[min_confidence]]
+    classify(findings, cfg)
+    groups = group_findings(findings)
+
     indicators = []
     total_w = sum(SEV_WEIGHT[r.severity] for r in active) or 1
-    got = 0.0
+    got = legacy = 0.0
     for r in active:
         fs = [f for f in findings if f.rule == r.id]
-        top = max((f.confidence for f in fs), key=lambda c: LEVELS[c]) if fs else None
+        live = [f for f in fs if f.tier != "waived"]
+        tiers = {t: sum(1 for f in fs if f.tier == t) for t in ("scored", "review", "info", "waived")}
+        top = max((f.confidence for f in live), key=lambda c: LEVELS[c]) if live else None
+        top_scored = max((f.confidence for f in live if f.tier == "scored"), key=lambda c: LEVELS[c], default=None)
+        if top_scored:
+            got += SEV_WEIGHT[r.severity] * CONF_FACTOR[top_scored]
         if top:
-            got += SEV_WEIGHT[r.severity] * CONF_FACTOR[top]
+            legacy += SEV_WEIGHT[r.severity] * CONF_FACTOR[top]
+        status = ("TRIPPED" if tiers["scored"] else "REVIEW" if tiers["review"] else "INFO" if tiers["info"]
+                  else "WAIVED" if tiers["waived"] else "clean")
         indicators.append({
             "id": r.id, "name": r.name, "group": r.group, "severity": r.severity,
-            "heuristic": r.heuristic, "tripped": bool(fs), "findings": len(fs),
-            "files": len({f.file for f in fs}), "max_confidence": top,
+            "heuristic": r.heuristic, "level": cfg.levels.get(r.id, "info" if r.id in DEFAULT_INFO else "warn"),
+            "status": status, "tripped": status in ("TRIPPED", "REVIEW"),
+            "findings": len(live), "unique": sum(1 for g in groups if g["rule"] == r.id and g["tier"] != "waived"),
+            "files": len({f.file for f in live}), "max_confidence": top, "tiers": tiers,
             "avoid": r.avoid, "do_instead": r.instead,
         })
-    tripped = sum(1 for i in indicators if i["tripped"])
+    n_scored = sum(1 for i in indicators if i["status"] == "TRIPPED")
+    n_review = sum(1 for i in indicators if i["status"] == "REVIEW")
+    verdict = "FINDINGS" if n_scored else ("INCOMPLETE" if n_review else "CLEAN")
+    errors = sorted(i["id"] for i in indicators if i["level"] == "error" and i["tiers"]["scored"])
     return {
-        "tool": "slop_audit.py", "version": __version__, "path": path,
+        "tool": "slop_audit.py", "version": __version__, "path": path, "config": cfg.path or None,
         "files_scanned": scanned, "files_by_extension": dict(sorted(by_kind.items())),
         "filters": {"min_severity": min_severity, "min_confidence": min_confidence, "ignore": ignore},
-        "summary": {"indicators_checked": len(active), "indicators_tripped": tripped,
-                    "total_findings": len(findings), "score": int(round(100.0 * got / total_w)),
-                    "skipped": {k: dict(sorted(v.items())) for k, v in sorted(skipped.items())}},
+        "summary": {
+            "verdict": verdict, "score": int(round(100.0 * got / total_w)),
+            "legacy_score": int(round(100.0 * legacy / total_w)),
+            "indicators_checked": len(active), "indicators_tripped": n_scored + n_review,
+            "indicators_scored": n_scored, "indicators_review": n_review, "error_rules": errors,
+            "total_findings": sum(i["findings"] for i in indicators),
+            "unique_findings": sum(1 for g in groups if g["tier"] != "waived"),
+            "by_tier": {t: sum(i["tiers"][t] for i in indicators) for t in ("scored", "review", "info", "waived")},
+            "skipped": {k: dict(sorted(v.items())) for k, v in sorted(skipped.items())},
+            "notes": cfg.notes,
+        },
         "indicators": indicators,
+        "groups": groups,
         "findings": [f.__dict__ for f in findings],
     }
 
@@ -1652,6 +1927,22 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
 # --------------------------------------------------------------------------
 # Reports
 # --------------------------------------------------------------------------
+
+VERDICT_TEXT = {
+    "FINDINGS": "slop indicators found",
+    "INCOMPLETE": "nothing certain, but review items are open; not a pass until they are checked",
+    "CLEAN": "no indicators found",
+}
+
+
+def _where(g: dict, limit: int = 4) -> str:
+    locs = g["locations"]
+    if len(locs) == 1:
+        return "`%s`" % locs[0]
+    files = sorted({l.rsplit(":", 1)[0] for l in locs})
+    shown = ", ".join("`%s`" % l for l in locs[:limit])
+    more = " and %d more" % (len(locs) - limit) if len(locs) > limit else ""
+    return "x%d in %d file(s): %s%s" % (len(locs), len(files), shown, more)
 
 
 def render_md(res: dict, max_per_rule: int = 8) -> str:
@@ -1662,38 +1953,66 @@ def render_md(res: dict, max_per_rule: int = 8) -> str:
     kinds = ", ".join("%s %d" % (k, v) for k, v in res["files_by_extension"].items()) or "none"
     out.append("- Files scanned: %d (%s)" % (res["files_scanned"], kinds))
     out.append("- Indicators checked: %d | Tool: slop_audit.py v%s" % (s["indicators_checked"], res["version"]))
+    out.append("- Config: %s" % ("`%s`" % res["config"] if res.get("config") else "none"))
     out.append("- Filters: min-severity=%s, min-confidence=%s%s\n" % (
         res["filters"]["min_severity"], res["filters"]["min_confidence"],
         ", ignore=" + ", ".join(res["filters"]["ignore"]) if res["filters"]["ignore"] else ""))
     out.append("## Summary\n")
-    out.append("**Indicators tripped: %d / %d** | Findings: %d | Slop score: %d/100 (0 = clean)\n" % (
-        s["indicators_tripped"], s["indicators_checked"], s["total_findings"], s["score"]))
-    out.append("| ID | Indicator | Group | Severity | Status | Findings | Files | Top confidence |")
-    out.append("| --- | --- | --- | --- | --- | ---: | ---: | --- |")
+    out.append("**Verdict: %s** (%s) | Slop score: %d/100 (0 = clean)\n" % (s["verdict"], VERDICT_TEXT[s["verdict"]], s["score"]))
+    t = s["by_tier"]
+    out.append("Indicators: %d scored, %d to review, of %d checked | Findings: %d (%d unique) | "
+               "scored %d, review %d, info %d, waived %d\n" % (
+                   s["indicators_scored"], s["indicators_review"], s["indicators_checked"], s["total_findings"],
+                   s["unique_findings"], t["scored"], t["review"], t["info"], t["waived"]))
+    for n in s.get("notes", []):
+        out.append("> Note: %s" % n)
+    if s.get("notes"):
+        out.append("")
+    out.append("| ID | Indicator | Group | Severity | Status | Findings | Unique | Files | Top confidence |")
+    out.append("| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |")
     for i in res["indicators"]:
-        out.append("| %s | %s%s | %s | %s | %s | %d | %d | %s |" % (
+        out.append("| %s | %s%s | %s | %s | %s | %d | %d | %d | %s |" % (
             i["id"], i["name"], " (heuristic)" if i["heuristic"] else "", i["group"], i["severity"],
-            "TRIPPED" if i["tripped"] else "clean", i["findings"], i["files"], i["max_confidence"] or "-"))
-    out.append("\n> Static analysis only. **Confidence** says how reliable a finding is: `high` = a direct, specific signature "
-               "(font name, library, exact pattern); `medium` = strong pattern that can have legitimate uses; `low` = weak signal "
-               "to review by hand. Indicators marked *heuristic* (verbose text, over-detailed UI or diagrams, card overuse, palette "
-               "size, dividers, radii, icon grids) can never be proven by code alone.\n")
-    tripped = [i for i in res["indicators"] if i["tripped"]]
-    if tripped:
-        out.append("## Findings\n")
-    for i in tripped:
-        fs = [f for f in res["findings"] if f["rule"] == i["id"]]
-        out.append("### %s: %s" % (i["id"], i["name"]))
-        out.append("%s | %d finding(s) in %d file(s) | top confidence: %s%s\n" % (
-            i["severity"].upper(), i["findings"], i["files"], i["max_confidence"],
-            " | heuristic: review manually" if i["heuristic"] else ""))
-        out.append("- **Avoid:** %s" % i["avoid"])
-        out.append("- **Do instead:** %s\n" % i["do_instead"])
-        fs.sort(key=lambda f: (-LEVELS[f["confidence"]], f["file"], f["line"]))
-        for f in fs[:max_per_rule]:
-            out.append("- `%s:%d` [%s] %s\n  `%s`" % (f["file"], f["line"], f["confidence"], f["message"], f["snippet"].replace("`", "'")))
-        if len(fs) > max_per_rule:
-            out.append("- ... and %d more (use --format json for the full list)" % (len(fs) - max_per_rule))
+            i["status"], i["findings"], i["unique"], i["files"], i["max_confidence"] or "-"))
+    out.append("\n> Static analysis only. **Scored** findings are specific signatures at medium or high confidence; they set "
+               "the score and the verdict. **Review** findings (heuristic indicators or low confidence) are listed for a human "
+               "and never scored. **Info** indicators (dividers, palette size, radii) are volume counts, one line each. "
+               "**Waived** findings match the project config (`.slop-audit.json`).\n")
+    groups = res["groups"]
+    for title, tier, intro in (("Findings", "scored", ""), ("Review", "review", "Heuristic or low-confidence: check each one; none of them count toward the score.\n")):
+        shown = [i for i in res["indicators"] if i["tiers"][tier]]
+        if not shown:
+            continue
+        out.append("## %s\n" % title)
+        if intro:
+            out.append(intro)
+        for i in shown:
+            gs = [g for g in groups if g["rule"] == i["id"] and g["tier"] == tier]
+            n = sum(len(g["locations"]) for g in gs)
+            out.append("### %s: %s" % (i["id"], i["name"]))
+            out.append("%s | %d finding(s), %d unique | top confidence: %s%s\n" % (
+                i["severity"].upper(), n, len(gs), max((g["confidence"] for g in gs), key=lambda c: LEVELS[c]),
+                " | heuristic" if i["heuristic"] else ""))
+            out.append("- **Avoid:** %s" % i["avoid"])
+            out.append("- **Do instead:** %s\n" % i["do_instead"])
+            for g in gs[:max_per_rule]:
+                out.append("- %s [%s] %s\n  `%s`" % (_where(g), g["confidence"], g["message"], g["snippet"].replace("`", "'")))
+            if len(gs) > max_per_rule:
+                out.append("- ... and %d more (use --format json for the full list)" % (len(gs) - max_per_rule))
+            out.append("")
+    info = [i for i in res["indicators"] if i["tiers"]["info"]]
+    if info:
+        out.append("## Info (volume counts, not scored)\n")
+        for i in info:
+            out.append("- %s %s: %d occurrence(s) in %d file(s). %s" % (i["id"], i["name"], i["tiers"]["info"], i["files"], i["do_instead"]))
+        out.append("")
+    waived = [g for g in groups if g["tier"] == "waived"]
+    if waived:
+        out.append("## Waived by the project config\n")
+        for g in waived[:max_per_rule * 3]:
+            out.append("- %s %s: %s (%s)" % (g["rule"], _where(g, 2), g["message"], g["note"]))
+        if len(waived) > max_per_rule * 3:
+            out.append("- ... and %d more" % (len(waived) - max_per_rule * 3))
         out.append("")
     if s.get("skipped"):
         out.append("## Skipped by context\n")
@@ -1701,14 +2020,16 @@ def render_md(res: dict, max_per_rule: int = 8) -> str:
         for rid, reasons in s["skipped"].items():
             out.append("- %s: %s" % (rid, ", ".join("%d %s" % (n, why) for why, n in reasons.items())))
         out.append("")
-    clean = [i["id"] for i in res["indicators"] if not i["tripped"]]
+    clean = [i["id"] for i in res["indicators"] if i["status"] == "clean"]
     if clean:
         out.append("## Not tripped\n")
         out.append(", ".join(clean) + "\n")
     out.append("## How to use this report\n")
-    out.append("1. Start with `high` confidence findings, then `medium`; treat `low` as prompts for review.\n"
-               "2. Confirm each finding in context; suppress true false positives with a `slop-ignore SLOP-NN` comment or `--ignore`.\n"
-               "3. Fix using the **Do instead** line; see `references/slop-indicators.md` for the full rule text.")
+    out.append("1. Fix the **Findings** first, using each indicator's **Do instead** line.\n"
+               "2. Check the **Review** items by hand; they are often right, but code alone cannot prove them.\n"
+               "3. For a legitimate exception, add a `slop-ignore SLOP-NN` comment in source, or an entry with a reason "
+               "(and an `expires` date) to `.slop-audit.json`; a documented brand colour or font goes under `brand`.\n"
+               "4. Full rule text: `references/slop-indicators.md`.")
     return "\n".join(out) + "\n"
 
 
@@ -1745,7 +2066,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--ignore", action="append", default=[], metavar="X",
                     help="rule ID (SLOP-12) or path glob (legacy/**, *.test.html); repeatable or comma-separated")
     ap.add_argument("--fail-on", type=int, default=0, metavar="N",
-                    help="exit 1 when at least N indicators are tripped (0 = never fail; default)")
+                    help="exit 1 when at least N indicators have scored findings (review and info items never count; "
+                         "0 = never fail; default)")
+    ap.add_argument("--config", metavar="FILE", help="project config (default: %s in the scanned folder or a parent)" % CONFIG_NAME)
+    ap.add_argument("--no-config", action="store_true", help="ignore any %s" % CONFIG_NAME)
     ap.add_argument("--max-per-rule", type=int, default=8, help="max findings listed per indicator in the md report (default: 8)")
     ap.add_argument("--list-rules", action="store_true", help="print the rule table and exit")
     ap.add_argument("--version", action="version", version="slop_audit.py %s" % __version__)
@@ -1759,15 +2083,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         sys.stderr.write("error: path not found: %s\n" % args.path)
         return 2
     ignore = [x.strip() for item in args.ignore for x in item.split(",") if x.strip()]
-    res = audit(args.path, ignore, args.min_severity, args.min_confidence)
+    if args.config and not os.path.isfile(args.config):
+        sys.stderr.write("error: config not found: %s\n" % args.config)
+        return 2
+    try:
+        res = audit(args.path, ignore, args.min_severity, args.min_confidence,
+                    config=False if args.no_config else (args.config or None))
+    except ConfigError as exc:
+        sys.stderr.write("error: %s: %s\n" % (CONFIG_NAME, exc))
+        return 2
     text = render_json(res) if args.format == "json" else render_md(res, args.max_per_rule)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(text)
     else:
         sys.stdout.write(text)
-    if args.fail_on > 0 and res["summary"]["indicators_tripped"] >= args.fail_on:
-        sys.stderr.write("slop-audit: %d indicators tripped (>= --fail-on %d)\n" % (res["summary"]["indicators_tripped"], args.fail_on))
+    s = res["summary"]
+    if s["error_rules"]:
+        sys.stderr.write("slop-audit: rules set to error have findings: %s\n" % ", ".join(s["error_rules"]))
+        return 1
+    if args.fail_on > 0 and s["indicators_scored"] >= args.fail_on:
+        sys.stderr.write("slop-audit: %d indicators with scored findings (>= --fail-on %d)\n" % (s["indicators_scored"], args.fail_on))
         return 1
     return 0
 

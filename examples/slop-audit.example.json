@@ -1,0 +1,14 @@
+{
+  "_comment": "Copy to .slop-audit.json at the project root. Keys starting with _ are ignored.",
+  "lang": ["en", "hu"],
+  "brand": {
+    "allow_colors": ["#f2ebd9", "#e8dfc6"],
+    "allow_fonts": ["Source Serif 4"]
+  },
+  "ignore": [
+    { "rule": "SLOP-35", "path": "partials/header.html", "reason": "menu toggle, not a scroll reveal", "expires": "2027-06-01" },
+    { "rule": "SLOP-12", "selector": "details p", "reason": "user-submitted notes" }
+  ],
+  "ignore_selectors": [".painter-note", "[data-ugc]"],
+  "levels": { "SLOP-08": "info", "SLOP-25": "warn", "SLOP-05": "error" }
+}

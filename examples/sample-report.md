@@ -2,66 +2,60 @@
 
 - Path: `tests/fixtures/sloppy`
 - Files scanned: 4 (.css 1, .html 1, .js 1, .jsx 1)
-- Indicators checked: 35 | Tool: slop_audit.py v1.2.0
+- Indicators checked: 35 | Tool: slop_audit.py v1.3.0
+- Config: none
 - Filters: min-severity=low, min-confidence=low
 
 ## Summary
 
-**Indicators tripped: 35 / 35** | Findings: 96 | Slop score: 85/100 (0 = clean)
+**Verdict: FINDINGS** (slop indicators found) | Slop score: 74/100 (0 = clean)
 
-| ID | Indicator | Group | Severity | Status | Findings | Files | Top confidence |
-| --- | --- | --- | --- | --- | ---: | ---: | --- |
-| SLOP-01 | Tags / pills (heuristic) | Typography | medium | TRIPPED | 1 | 1 | low |
-| SLOP-02 | Pills above the headline | Layout & containers | high | TRIPPED | 2 | 2 | high |
-| SLOP-03 | Excessive italics | Typography | low | TRIPPED | 3 | 1 | low |
-| SLOP-04 | One italic word in the headline | Typography | high | TRIPPED | 2 | 2 | high |
-| SLOP-05 | Instrument Serif | Typography | high | TRIPPED | 2 | 2 | high |
-| SLOP-06 | Negative letter-spacing | Typography | medium | TRIPPED | 2 | 2 | high |
-| SLOP-07 | Over-the-top detailed UI (heuristic) | Layout & containers | medium | TRIPPED | 2 | 1 | high |
-| SLOP-08 | Overusing dividers (heuristic) | Layout & containers | low | TRIPPED | 4 | 2 | low |
-| SLOP-09 | Lots of color shades and opacities (heuristic) | Color & effects | low | TRIPPED | 2 | 2 | medium |
-| SLOP-10 | Containers with borders / everything in a card (heuristic) | Layout & containers | medium | TRIPPED | 6 | 2 | low |
-| SLOP-11 | Overly detailed diagrams (heuristic) | Layout & containers | low | TRIPPED | 1 | 1 | low |
-| SLOP-12 | Verbose, redundant text (heuristic) | Copy | low | TRIPPED | 2 | 1 | low |
-| SLOP-13 | Code breadcrumbs | Layout & containers | medium | TRIPPED | 1 | 1 | medium |
-| SLOP-14 | Section numbering | Layout & containers | medium | TRIPPED | 4 | 2 | high |
-| SLOP-15 | Overused eyebrows | Layout & containers | high | TRIPPED | 4 | 2 | high |
-| SLOP-16 | Dithering | Color & effects | low | TRIPPED | 2 | 2 | high |
-| SLOP-17 | ASCII images | Iconography & decoration | medium | TRIPPED | 1 | 1 | medium |
-| SLOP-18 | Squircles (heuristic) | Layout & containers | low | TRIPPED | 4 | 1 | high |
-| SLOP-19 | Excessive mono fonts | Typography | medium | TRIPPED | 5 | 2 | high |
-| SLOP-20 | ALL CAPS subtitles | Typography | medium | TRIPPED | 4 | 2 | medium |
-| SLOP-21 | Gradient backgrounds | Color & effects | medium | TRIPPED | 2 | 1 | high |
-| SLOP-22 | Periods in titles | Typography | low | TRIPPED | 3 | 2 | high |
-| SLOP-23 | Arrows on every button | Iconography & decoration | medium | TRIPPED | 4 | 2 | medium |
-| SLOP-24 | Little dots between words (·) | Iconography & decoration | medium | TRIPPED | 4 | 2 | medium |
-| SLOP-25 | Cream backgrounds | Color & effects | medium | TRIPPED | 4 | 2 | high |
-| SLOP-26 | Sparkle icons | Iconography & decoration | high | TRIPPED | 4 | 2 | high |
-| SLOP-27 | The word "quiet" | Copy | medium | TRIPPED | 1 | 1 | high |
-| SLOP-28 | Pulsing green dots | Iconography & decoration | high | TRIPPED | 3 | 2 | high |
-| SLOP-29 | Blurry glows behind the hero | Color & effects | high | TRIPPED | 2 | 2 | high |
-| SLOP-30 | Colored left borders | Color & effects | high | TRIPPED | 2 | 2 | high |
-| SLOP-31 | Three icon cards in a row (heuristic) | Layout & containers | medium | TRIPPED | 2 | 2 | medium |
-| SLOP-32 | The word "real" | Copy | medium | TRIPPED | 1 | 1 | medium |
-| SLOP-33 | Made-up stats | Copy | medium | TRIPPED | 1 | 1 | medium |
-| SLOP-34 | Two-word sentences | Copy | low | TRIPPED | 5 | 2 | medium |
-| SLOP-35 | Sections fading in on scroll | Motion | high | TRIPPED | 4 | 4 | high |
+Indicators: 25 scored, 7 to review, of 35 checked | Findings: 96 (94 unique) | scored 65, review 21, info 10, waived 0
 
-> Static analysis only. **Confidence** says how reliable a finding is: `high` = a direct, specific signature (font name, library, exact pattern); `medium` = strong pattern that can have legitimate uses; `low` = weak signal to review by hand. Indicators marked *heuristic* (verbose text, over-detailed UI or diagrams, card overuse, palette size, dividers, radii, icon grids) can never be proven by code alone.
+| ID | Indicator | Group | Severity | Status | Findings | Unique | Files | Top confidence |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |
+| SLOP-01 | Tags / pills (heuristic) | Typography | medium | REVIEW | 1 | 1 | 1 | low |
+| SLOP-02 | Pills above the headline | Layout & containers | high | TRIPPED | 2 | 2 | 2 | high |
+| SLOP-03 | Excessive italics | Typography | low | REVIEW | 3 | 3 | 1 | low |
+| SLOP-04 | One italic word in the headline | Typography | high | TRIPPED | 2 | 2 | 2 | high |
+| SLOP-05 | Instrument Serif | Typography | high | TRIPPED | 2 | 2 | 2 | high |
+| SLOP-06 | Negative letter-spacing | Typography | medium | TRIPPED | 2 | 2 | 2 | high |
+| SLOP-07 | Over-the-top detailed UI (heuristic) | Layout & containers | medium | REVIEW | 2 | 2 | 1 | high |
+| SLOP-08 | Overusing dividers (heuristic) | Layout & containers | low | INFO | 4 | 4 | 2 | low |
+| SLOP-09 | Lots of color shades and opacities (heuristic) | Color & effects | low | INFO | 2 | 2 | 2 | medium |
+| SLOP-10 | Containers with borders / everything in a card (heuristic) | Layout & containers | medium | REVIEW | 6 | 4 | 2 | low |
+| SLOP-11 | Overly detailed diagrams (heuristic) | Layout & containers | low | REVIEW | 1 | 1 | 1 | low |
+| SLOP-12 | Verbose, redundant text (heuristic) | Copy | low | REVIEW | 2 | 2 | 1 | low |
+| SLOP-13 | Code breadcrumbs | Layout & containers | medium | TRIPPED | 1 | 1 | 1 | medium |
+| SLOP-14 | Section numbering | Layout & containers | medium | TRIPPED | 4 | 4 | 2 | high |
+| SLOP-15 | Overused eyebrows | Layout & containers | high | TRIPPED | 4 | 4 | 2 | high |
+| SLOP-16 | Dithering | Color & effects | low | TRIPPED | 2 | 2 | 2 | high |
+| SLOP-17 | ASCII images | Iconography & decoration | medium | TRIPPED | 1 | 1 | 1 | medium |
+| SLOP-18 | Squircles (heuristic) | Layout & containers | low | INFO | 4 | 4 | 1 | high |
+| SLOP-19 | Excessive mono fonts | Typography | medium | TRIPPED | 5 | 5 | 2 | high |
+| SLOP-20 | ALL CAPS subtitles | Typography | medium | TRIPPED | 4 | 4 | 2 | medium |
+| SLOP-21 | Gradient backgrounds | Color & effects | medium | TRIPPED | 2 | 2 | 1 | high |
+| SLOP-22 | Periods in titles | Typography | low | TRIPPED | 3 | 3 | 2 | high |
+| SLOP-23 | Arrows on every button | Iconography & decoration | medium | TRIPPED | 4 | 4 | 2 | medium |
+| SLOP-24 | Little dots between words (·) | Iconography & decoration | medium | TRIPPED | 4 | 4 | 2 | medium |
+| SLOP-25 | Cream backgrounds | Color & effects | medium | TRIPPED | 4 | 4 | 2 | high |
+| SLOP-26 | Sparkle icons | Iconography & decoration | high | TRIPPED | 4 | 4 | 2 | high |
+| SLOP-27 | The word "quiet" | Copy | medium | TRIPPED | 1 | 1 | 1 | high |
+| SLOP-28 | Pulsing green dots | Iconography & decoration | high | TRIPPED | 3 | 3 | 2 | high |
+| SLOP-29 | Blurry glows behind the hero | Color & effects | high | TRIPPED | 2 | 2 | 2 | high |
+| SLOP-30 | Colored left borders | Color & effects | high | TRIPPED | 2 | 2 | 2 | high |
+| SLOP-31 | Three icon cards in a row (heuristic) | Layout & containers | medium | REVIEW | 2 | 2 | 2 | medium |
+| SLOP-32 | The word "real" | Copy | medium | TRIPPED | 1 | 1 | 1 | medium |
+| SLOP-33 | Made-up stats | Copy | medium | TRIPPED | 1 | 1 | 1 | medium |
+| SLOP-34 | Two-word sentences | Copy | low | TRIPPED | 5 | 5 | 2 | medium |
+| SLOP-35 | Sections fading in on scroll | Motion | high | TRIPPED | 4 | 4 | 4 | high |
+
+> Static analysis only. **Scored** findings are specific signatures at medium or high confidence; they set the score and the verdict. **Review** findings (heuristic indicators or low confidence) are listed for a human and never scored. **Info** indicators (dividers, palette size, radii) are volume counts, one line each. **Waived** findings match the project config (`.slop-audit.json`).
 
 ## Findings
 
-### SLOP-01: Tags / pills
-MEDIUM | 1 finding(s) in 1 file(s) | top confidence: low | heuristic: review manually
-
-- **Avoid:** Do not wrap labels, categories or statuses in pill/chip/badge components.
-- **Do instead:** Use plain sentence-case text; keep one badge style only where the value is operational (e.g. status).
-
-- `styles.css:22` [low] badge/pill/chip/tag component styles
-  `.pill { border-radius: 9999px; padding: 2px 10px; }`
-
 ### SLOP-02: Pills above the headline
-HIGH | 2 finding(s) in 2 file(s) | top confidence: high
+HIGH | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not place a pill, chip or badge directly above the page or section headline.
 - **Do instead:** Start with the heading; put any needed action or label in the intro paragraph or button row.
@@ -71,21 +65,8 @@ HIGH | 2 finding(s) in 2 file(s) | top confidence: high
 - `index.html:14` [high] pill/badge/chip element directly above an h1/h2
   `<span class="inline-flex items-center rounded-full border px-3 py-1 text-xs uppercase tracking-widest">New · Now in beta</span>`
 
-### SLOP-03: Excessive italics
-LOW | 3 finding(s) in 1 file(s) | top confidence: low
-
-- **Avoid:** Do not italicize body copy, blurbs or pull-quotes as decoration.
-- **Do instead:** Use regular weight; reserve italics for a genuine quotation or a title of a work.
-
-- `index.html:58` [low] italic utility (x3 in file)
-  `<div class="border-l-4 border-indigo-500 pl-4 italic">Our customers say it feels magical.</div>`
-- `index.html:59` [low] italic utility (x3 in file)
-  `<p class="italic">One more italic line.</p>`
-- `index.html:60` [low] italic utility (x3 in file)
-  `<p class="italic">Another italic line.</p>`
-
 ### SLOP-04: One italic word in the headline
-HIGH | 2 finding(s) in 2 file(s) | top confidence: high
+HIGH | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not italicize a single word or phrase inside a heading for emphasis.
 - **Do instead:** Set the whole heading in one style; emphasize with weight or rewrite the line.
@@ -96,7 +77,7 @@ HIGH | 2 finding(s) in 2 file(s) | top confidence: high
   `h1 em { font-style: italic; }`
 
 ### SLOP-05: Instrument Serif
-HIGH | 2 finding(s) in 2 file(s) | top confidence: high
+HIGH | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not use Instrument Serif (or a lookalike trend serif) as the heading face.
 - **Do instead:** Pick a body and a heading face that fit the brand instead of the current AI default.
@@ -107,7 +88,7 @@ HIGH | 2 finding(s) in 2 file(s) | top confidence: high
   `font-family: "Instrument Serif", Georgia, serif;`
 
 ### SLOP-06: Negative letter-spacing
-MEDIUM | 2 finding(s) in 2 file(s) | top confidence: high
+MEDIUM | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not tighten tracking on headings or big numerals.
 - **Do instead:** Use letter-spacing: 0 or slightly positive tracking; never tighten display type.
@@ -117,81 +98,8 @@ MEDIUM | 2 finding(s) in 2 file(s) | top confidence: high
 - `index.html:15` [medium] tracking-tight/tighter (negative in default Tailwind; verify the theme)
   `<h1 class="text-6xl tracking-tighter">Build software that feels <em>quiet</em>.</h1>`
 
-### SLOP-07: Over-the-top detailed UI
-MEDIUM | 2 finding(s) in 1 file(s) | top confidence: high | heuristic: review manually
-
-- **Avoid:** Do not decorate pages with miniature fake interfaces (device frames, mock toolbars, nested cards, status dots).
-- **Do instead:** Show one real screenshot or one simple product surface; keep detail for the working app.
-
-- `index.html:25` [high] macOS-style window dots (red/yellow/green) used to fake an app window
-  `<span class="dot" style="background:#ff5f56"></span><span class="dot" style="background:#ffbd2e"></span><span class="dot" style="background:#27c93f"></span>`
-- `index.html:24` [medium] mock device/browser/UI frame used as decoration
-  `<div class="device-frame mockup">`
-
-### SLOP-08: Overusing dividers
-LOW | 4 finding(s) in 2 file(s) | top confidence: low | heuristic: review manually
-
-- **Avoid:** Do not separate every block, step or list item with a rule.
-- **Do instead:** Separate with spacing; keep a single rule only where two major regions would collide.
-
-- `index.html:65` [low] <hr> divider (x5 in file)
-  `<hr><hr><hr><hr><hr>`
-- `styles.css:32` [low] many 1px top/bottom borders (x7 in file)
-  `.divider { border-top: 1px solid #ddd; } .r1 { border-bottom: 1px solid #ddd; } .r2 { border-bottom: 1px solid #ddd; }`
-- `styles.css:33` [low] many 1px top/bottom borders (x7 in file)
-  `.r3 { border-bottom: 1px solid #ddd; } .r4 { border-bottom: 1px solid #ddd; } .r5 { border-bottom: 1px solid #ddd; }`
-- `styles.css:34` [low] many 1px top/bottom borders (x7 in file)
-  `.r6 { border-top: 1px solid #ddd; }`
-
-### SLOP-09: Lots of color shades and opacities
-LOW | 2 finding(s) in 2 file(s) | top confidence: medium | heuristic: review manually
-
-- **Avoid:** Do not build the palette from many tints, shades and alpha variants of the same hues.
-- **Do instead:** Use one brand colour, one neutral, one accent and a small fixed set of opacities.
-
-- `index.html:13` [medium] 10 distinct colour/opacity utilities (e.g. bg-black/10, bg-black/5, bg-purple-500/30, bg-white/20)
-  `<div class="absolute -top-24 left-1/2 h-96 w-96 rounded-full bg-purple-500/30 blur-3xl"></div>`
-- `styles.css:17` [low] 6 distinct alpha values in colours
-  `.card { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }`
-
-### SLOP-10: Containers with borders / everything in a card
-MEDIUM | 6 finding(s) in 2 file(s) | top confidence: low | heuristic: review manually
-
-- **Avoid:** Do not put every section, feature or paragraph in a bordered or shadowed card.
-- **Do instead:** Let the page background carry content; card only clickable or truly distinct items and prefer spacing over strokes.
-
-- `index.html:42` [low] bordered+rounded+shadowed/filled container (utility classes); 3 in file
-  `<div class="rounded-3xl border border-gray-200 shadow-xl p-6 bg-white">`
-- `index.html:45` [low] bordered+rounded+shadowed/filled container (utility classes); 3 in file
-  `<div class="rounded-3xl border border-gray-200 shadow-xl p-6 bg-white">`
-- `index.html:48` [low] bordered+rounded+shadowed/filled container (utility classes); 3 in file
-  `<div class="rounded-3xl border border-gray-200 shadow-xl p-6 bg-white">`
-- `styles.css:17` [low] CSS rule combining border + radius + shadow (card style); 3 in file
-  `.card { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }`
-- ... and 2 more (use --format json for the full list)
-
-### SLOP-11: Overly detailed diagrams
-LOW | 1 finding(s) in 1 file(s) | top confidence: low | heuristic: review manually
-
-- **Avoid:** Do not ship ornate illustration-like diagrams where a sentence would do.
-- **Do instead:** Use a short sentence, a numbered list or a plain diagram with a few shapes.
-
-- `index.html:79` [low] inline SVG with 20 shapes, 5 text labels, 3 connectors: possibly an over-detailed diagram
-  `<svg class="diagram" width="600" height="300">`
-
-### SLOP-12: Verbose, redundant text
-LOW | 2 finding(s) in 1 file(s) | top confidence: low | heuristic: review manually
-
-- **Avoid:** Do not restate the heading in the paragraph or stack kicker, heading, tagline and body that say the same thing.
-- **Do instead:** One heading, one sentence; move long help or FAQ to its own page.
-
-- `index.html:16` [low] AI-style filler phrase (x5 in file)
-  `<p class="text-lg">Seamlessly elevate your workflow with a cutting-edge, all-in-one platform and unlock the power of your team.</p>`
-- `index.html:32` [low] paragraph restates the heading above it (100% word overlap)
-  `<h2>Why teams switch to Acme Studio</h2>`
-
 ### SLOP-13: Code breadcrumbs
-MEDIUM | 1 finding(s) in 1 file(s) | top confidence: medium
+MEDIUM | 1 finding(s), 1 unique | top confidence: medium
 
 - **Avoid:** Do not style nav crumbs or kickers as a code path or terminal prompt.
 - **Do instead:** Use ordinary page titles with a simple chevron, or no breadcrumb; do not fake a repository path.
@@ -200,7 +108,7 @@ MEDIUM | 1 finding(s) in 1 file(s) | top confidence: medium
   `<nav class="breadcrumb font-mono text-xs">~/projects/acme/landing</nav>`
 
 ### SLOP-14: Section numbering
-MEDIUM | 4 finding(s) in 2 file(s) | top confidence: high
+MEDIUM | 4 finding(s), 4 unique | top confidence: high
 
 - **Avoid:** Do not number marketing sections or steps 01, 02, 03 as decoration.
 - **Do instead:** Use a plain <ol> if order matters (no styled zero-padded numerals); otherwise do not number.
@@ -215,7 +123,7 @@ MEDIUM | 4 finding(s) in 2 file(s) | top confidence: high
   `.steps { list-style: decimal-leading-zero; }`
 
 ### SLOP-15: Overused eyebrows
-HIGH | 4 finding(s) in 2 file(s) | top confidence: high
+HIGH | 4 finding(s), 4 unique | top confidence: high
 
 - **Avoid:** Do not put a small uppercase label above every heading.
 - **Do instead:** Let the heading stand alone; add a kicker only when it carries information the heading lacks.
@@ -230,7 +138,7 @@ HIGH | 4 finding(s) in 2 file(s) | top confidence: high
   `.eyebrow { text-transform: uppercase; letter-spacing: 0.2em; font-size: 12px; }`
 
 ### SLOP-16: Dithering
-LOW | 2 finding(s) in 2 file(s) | top confidence: high
+LOW | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not use dither, bitmap or stipple textures as decoration.
 - **Do instead:** Use a flat colour; if texture is needed keep it photographic, not stylized dither.
@@ -241,7 +149,7 @@ LOW | 2 finding(s) in 2 file(s) | top confidence: high
   `.dither { image-rendering: pixelated; background-image: url("dither-pattern.png"); }`
 
 ### SLOP-17: ASCII images
-MEDIUM | 1 finding(s) in 1 file(s) | top confidence: medium
+MEDIUM | 1 finding(s), 1 unique | top confidence: medium
 
 - **Avoid:** Do not draw pictures, logos or heroes with ASCII or box-drawing characters.
 - **Do instead:** Use a real image or SVG, or none; mono text is for code.
@@ -249,23 +157,8 @@ MEDIUM | 1 finding(s) in 1 file(s) | top confidence: medium
 - `index.html:70` [medium] ASCII art reference
   `<pre class="ascii-art">`
 
-### SLOP-18: Squircles
-LOW | 4 finding(s) in 1 file(s) | top confidence: high | heuristic: review manually
-
-- **Avoid:** Do not use squircle/superellipse corners or oversized radii on every card as a default look.
-- **Do instead:** Use a modest, consistent radius (a few px to 0.5rem) or sharp corners; reserve full rounding for pills and avatars.
-
-- `styles.css:21` [high] corner-shape squircle/superellipse
-  `.avatar { corner-shape: squircle; border-radius: 30px; }`
-- `styles.css:17` [low] large corner radius on many elements (x4 in file)
-  `.card { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }`
-- `styles.css:18` [low] large corner radius on many elements (x4 in file)
-  `.panel { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }`
-- `styles.css:19` [low] large corner radius on many elements (x4 in file)
-  `.tile { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }`
-
 ### SLOP-19: Excessive mono fonts
-MEDIUM | 5 finding(s) in 2 file(s) | top confidence: high
+MEDIUM | 5 finding(s), 5 unique | top confidence: high
 
 - **Avoid:** Do not set UI copy, headings or labels in a monospace font.
 - **Do instead:** Use a proportional face for interface text; keep mono for real code or tabular identifiers.
@@ -281,7 +174,7 @@ MEDIUM | 5 finding(s) in 2 file(s) | top confidence: high
 - ... and 1 more (use --format json for the full list)
 
 ### SLOP-20: ALL CAPS subtitles
-MEDIUM | 4 finding(s) in 2 file(s) | top confidence: medium
+MEDIUM | 4 finding(s), 4 unique | top confidence: medium
 
 - **Avoid:** Do not set subtitles, section labels or supporting lines in all caps.
 - **Do instead:** Use sentence case; if a tiny badge must be caps keep it short and never use caps for subtitles.
@@ -296,18 +189,18 @@ MEDIUM | 4 finding(s) in 2 file(s) | top confidence: medium
   `.subtitle { text-transform: uppercase; }`
 
 ### SLOP-21: Gradient backgrounds
-MEDIUM | 2 finding(s) in 1 file(s) | top confidence: high
+MEDIUM | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not fill page or hero backgrounds with gradients.
 - **Do instead:** Use a flat background colour; for depth use photography or a single solid overlay.
 
-- `styles.css:8` [high] gradient used as a page/section/hero background (body)
-  `background-image: radial-gradient(circle at 30% 20%, #6366f1 0%, transparent 50%);`
 - `styles.css:15` [high] gradient used as a page/section/hero background (.hero)
   `.hero { background: linear-gradient(135deg, #6366f1, #ec4899); }`
+- `styles.css:8` [high] gradient used as a page/section/hero background (body)
+  `background-image: radial-gradient(circle at 30% 20%, #6366f1 0%, transparent 50%);`
 
 ### SLOP-22: Periods in titles
-LOW | 3 finding(s) in 2 file(s) | top confidence: high
+LOW | 3 finding(s), 3 unique | top confidence: high
 
 - **Avoid:** Do not end headings or display titles with a period.
 - **Do instead:** Write titles as labels; if a line needs a full stop it is body text, not a title.
@@ -320,7 +213,7 @@ LOW | 3 finding(s) in 2 file(s) | top confidence: high
   `<title>Acme Studio. Build faster.</title>`
 
 ### SLOP-23: Arrows on every button
-MEDIUM | 4 finding(s) in 2 file(s) | top confidence: medium
+MEDIUM | 4 finding(s), 4 unique | top confidence: medium
 
 - **Avoid:** Do not add an arrow to every button or call to action.
 - **Do instead:** Use an arrow only on a genuine continue/next control; primary actions are a verb with no arrow.
@@ -335,7 +228,7 @@ MEDIUM | 4 finding(s) in 2 file(s) | top confidence: medium
   `.btn::after { content: "→"; margin-left: 6px; }`
 
 ### SLOP-24: Little dots between words (·)
-MEDIUM | 4 finding(s) in 2 file(s) | top confidence: medium
+MEDIUM | 4 finding(s), 4 unique | top confidence: medium
 
 - **Avoid:** Do not join words, meta or labels with a middle dot, bullet or similar separator.
 - **Do instead:** Use a comma, an en dash, a new line or a plain sentence.
@@ -350,7 +243,7 @@ MEDIUM | 4 finding(s) in 2 file(s) | top confidence: medium
   `.sep::before { content: "·"; margin: 0 6px; }`
 
 ### SLOP-25: Cream backgrounds
-MEDIUM | 4 finding(s) in 2 file(s) | top confidence: high
+MEDIUM | 4 finding(s), 4 unique | top confidence: high
 
 - **Avoid:** Do not default the page to a cream, ivory, parchment or warm off-white canvas.
 - **Do instead:** Use white or a cool neutral unless warm paper is an explicit documented brand colour.
@@ -365,7 +258,7 @@ MEDIUM | 4 finding(s) in 2 file(s) | top confidence: high
   `<body class="bg-[#faf7f2] font-serif">`
 
 ### SLOP-26: Sparkle icons
-HIGH | 4 finding(s) in 2 file(s) | top confidence: high
+HIGH | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not use sparkle, star-burst or magic-wand icons as decoration or as an 'AI' affordance.
 - **Do instead:** Use no icon, or a literal icon for the action (search, add, settings).
@@ -374,13 +267,9 @@ HIGH | 4 finding(s) in 2 file(s) | top confidence: high
   `import { Sparkles } from "lucide-react";`
 - `components/FeatureGrid.jsx:14` [high] sparkle glyph/emoji
   `<Sparkles className="h-4 w-4" /> ✨`
-- `styles.css:37` [low] sparkle/twinkle styles
-  `.sparkle { animation: twinkle 1s infinite; }`
-- `styles.css:38` [low] sparkle/twinkle styles
-  `@keyframes twinkle { to { opacity: .2 } }`
 
 ### SLOP-27: The word "quiet"
-MEDIUM | 1 finding(s) in 1 file(s) | top confidence: high
+MEDIUM | 1 finding(s), 1 unique | top confidence: high
 
 - **Avoid:** Do not use "quiet" (or vibe synonyms) in UI copy.
 - **Do instead:** Describe the product concretely; if you mean less visual noise, fix the design.
@@ -389,7 +278,7 @@ MEDIUM | 1 finding(s) in 1 file(s) | top confidence: high
   `<h1 class="text-6xl tracking-tighter">Build software that feels <em>quiet</em>.</h1>`
 
 ### SLOP-28: Pulsing green dots
-HIGH | 3 finding(s) in 2 file(s) | top confidence: high
+HIGH | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not show a pulsing or decorative green status dot.
 - **Do instead:** If a status is real use a static label ('Live', 'Online'); if not, omit the dot.
@@ -398,11 +287,9 @@ HIGH | 3 finding(s) in 2 file(s) | top confidence: high
   `<div class="relative flex h-2 w-2"><span class="animate-ping absolute h-full w-full rounded-full bg-green-400"></span></div>`
 - `styles.css:23` [high] pulsing green dot (.status-dot)
   `.status-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: pulse 2s infinite; }`
-- `styles.css:24` [low] pulse/ping keyframes (check whether they animate a status dot)
-  `@keyframes pulse { 0% { opacity: 1 } 50% { opacity: .4 } 100% { opacity: 1 } }`
 
 ### SLOP-29: Blurry glows behind the hero
-HIGH | 2 finding(s) in 2 file(s) | top confidence: high
+HIGH | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not place a blurred coloured glow, aura or orb behind hero text or imagery.
 - **Do instead:** Set type on the photograph or a flat panel; no coloured haze.
@@ -413,7 +300,7 @@ HIGH | 2 finding(s) in 2 file(s) | top confidence: high
   `.hero-glow { position: absolute; width: 400px; height: 400px; border-radius: 50%; background: #8b5cf6; filter: blur(120px); }`
 
 ### SLOP-30: Colored left borders
-HIGH | 2 finding(s) in 2 file(s) | top confidence: high
+HIGH | 2 finding(s), 2 unique | top confidence: high
 
 - **Avoid:** Do not accent quotes, cards or callouts with a coloured left border.
 - **Do instead:** Use spacing, typography or a quotation mark; if framed, use a full neutral border or none.
@@ -423,19 +310,8 @@ HIGH | 2 finding(s) in 2 file(s) | top confidence: high
 - `index.html:58` [medium] border-l-2+ accent utility
   `<div class="border-l-4 border-indigo-500 pl-4 italic">Our customers say it feels magical.</div>`
 
-### SLOP-31: Three icon cards in a row
-MEDIUM | 2 finding(s) in 2 file(s) | top confidence: medium | heuristic: review manually
-
-- **Avoid:** Do not build a feature row of three (or four) icon-plus-heading-plus-sentence cards.
-- **Do instead:** Write the features as a list, or lead with one feature and a real image.
-
-- `index.html:41` [medium] grid of 3 icon + heading + text cards
-  `<div class="grid grid-cols-1 md:grid-cols-3 gap-6 features-grid">`
-- `components/FeatureGrid.jsx:4` [low] data array of 3 {icon, title, description} items: likely an icon-card row
-  `{ icon: "zap", title: "Fast", description: "Ships quickly." },`
-
 ### SLOP-32: The word "real"
-MEDIUM | 1 finding(s) in 1 file(s) | top confidence: medium
+MEDIUM | 1 finding(s), 1 unique | top confidence: medium
 
 - **Avoid:** Do not use "real", "really" or "truly" as intensifiers or authenticity signals.
 - **Do instead:** Delete the intensifier or name the specific fact.
@@ -444,7 +320,7 @@ MEDIUM | 1 finding(s) in 1 file(s) | top confidence: medium
   `<p>Real results for real teams. Built different. Stay curious.</p>`
 
 ### SLOP-33: Made-up stats
-MEDIUM | 1 finding(s) in 1 file(s) | top confidence: medium
+MEDIUM | 1 finding(s), 1 unique | top confidence: medium
 
 - **Avoid:** Do not publish impressive numbers that are unsourced, rounded for effect or invented.
 - **Do instead:** Use only figures you can source; put the source and as-of date next to the number, or omit it.
@@ -453,23 +329,22 @@ MEDIUM | 1 finding(s) in 1 file(s) | top confidence: medium
   `<p>Trusted by 500+ teams. 10x faster builds. 99% uptime. 24/7 support.</p>`
 
 ### SLOP-34: Two-word sentences
-LOW | 5 finding(s) in 2 file(s) | top confidence: medium
+LOW | 4 finding(s), 4 unique | top confidence: medium
 
 - **Avoid:** Do not write punchy two-word sentence fragments as body copy.
 - **Do instead:** Write a complete sentence, or drop the line and let the heading stand.
 
-- `index.html:5` [medium] two-word sentence 'Acme Studio.' (6 in file)
-  `<title>Acme Studio. Build faster.</title>`
 - `index.html:43` [medium] two-word sentence 'Ships quickly.' (6 in file)
   `<svg width="24" height="24"><path d="M0 0h24v24H0z"/></svg><h3>Fast</h3><p>Ships quickly.</p>`
 - `index.html:46` [medium] two-word sentence 'Locked down.' (6 in file)
   `<svg width="24" height="24"><path d="M0 0h24v24H0z"/></svg><h3>Secure</h3><p>Locked down.</p>`
+- `index.html:5` [medium] two-word sentence 'Acme Studio.' (6 in file)
+  `<title>Acme Studio. Build faster.</title>`
 - `index.html:54` [medium] two-word sentence 'Built different.' (6 in file)
   `<p>Real results for real teams. Built different. Stay curious.</p>`
-- ... and 1 more (use --format json for the full list)
 
 ### SLOP-35: Sections fading in on scroll
-HIGH | 4 finding(s) in 4 file(s) | top confidence: high
+HIGH | 4 finding(s), 4 unique | top confidence: high
 
 - **Avoid:** Do not fade, slide or stagger sections into view on scroll.
 - **Do instead:** Render sections visible; keep motion user-triggered (hover/toggle) or one functional animation.
@@ -483,6 +358,124 @@ HIGH | 4 finding(s) in 4 file(s) | top confidence: high
 - `styles.css:25` [high] CSS class hides content until revealed
   `.reveal { opacity: 0; transform: translateY(24px); transition: all .6s; }`
 
+## Review
+
+Heuristic or low-confidence: check each one; none of them count toward the score.
+
+### SLOP-01: Tags / pills
+MEDIUM | 1 finding(s), 1 unique | top confidence: low | heuristic
+
+- **Avoid:** Do not wrap labels, categories or statuses in pill/chip/badge components.
+- **Do instead:** Use plain sentence-case text; keep one badge style only where the value is operational (e.g. status).
+
+- `styles.css:22` [low] badge/pill/chip/tag component styles
+  `.pill { border-radius: 9999px; padding: 2px 10px; }`
+
+### SLOP-03: Excessive italics
+LOW | 3 finding(s), 3 unique | top confidence: low
+
+- **Avoid:** Do not italicize body copy, blurbs or pull-quotes as decoration.
+- **Do instead:** Use regular weight; reserve italics for a genuine quotation or a title of a work.
+
+- `index.html:58` [low] italic utility (x3 in file)
+  `<div class="border-l-4 border-indigo-500 pl-4 italic">Our customers say it feels magical.</div>`
+- `index.html:59` [low] italic utility (x3 in file)
+  `<p class="italic">One more italic line.</p>`
+- `index.html:60` [low] italic utility (x3 in file)
+  `<p class="italic">Another italic line.</p>`
+
+### SLOP-07: Over-the-top detailed UI
+MEDIUM | 2 finding(s), 2 unique | top confidence: high | heuristic
+
+- **Avoid:** Do not decorate pages with miniature fake interfaces (device frames, mock toolbars, nested cards, status dots).
+- **Do instead:** Show one real screenshot or one simple product surface; keep detail for the working app.
+
+- `index.html:25` [high] macOS-style window dots (red/yellow/green) used to fake an app window
+  `<span class="dot" style="background:#ff5f56"></span><span class="dot" style="background:#ffbd2e"></span><span class="dot" style="background:#27c93f"></span>`
+- `index.html:24` [medium] mock device/browser/UI frame used as decoration
+  `<div class="device-frame mockup">`
+
+### SLOP-10: Containers with borders / everything in a card
+MEDIUM | 6 finding(s), 4 unique | top confidence: low | heuristic
+
+- **Avoid:** Do not put every section, feature or paragraph in a bordered or shadowed card.
+- **Do instead:** Let the page background carry content; card only clickable or truly distinct items and prefer spacing over strokes.
+
+- x3 in 1 file(s): `index.html:42`, `index.html:45`, `index.html:48` [low] bordered+rounded+shadowed/filled container (utility classes); 3 in file
+  `<div class="rounded-3xl border border-gray-200 shadow-xl p-6 bg-white">`
+- `styles.css:17` [low] CSS rule combining border + radius + shadow (card style); 3 in file
+  `.card { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }`
+- `styles.css:18` [low] CSS rule combining border + radius + shadow (card style); 3 in file
+  `.panel { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }`
+- `styles.css:19` [low] CSS rule combining border + radius + shadow (card style); 3 in file
+  `.tile { border: 1px solid #e5e7eb; border-radius: 28px; box-shadow: 0 10px 30px rgba(0,0,0,.1); }`
+
+### SLOP-11: Overly detailed diagrams
+LOW | 1 finding(s), 1 unique | top confidence: low | heuristic
+
+- **Avoid:** Do not ship ornate illustration-like diagrams where a sentence would do.
+- **Do instead:** Use a short sentence, a numbered list or a plain diagram with a few shapes.
+
+- `index.html:79` [low] inline SVG with 20 shapes, 5 text labels, 3 connectors: possibly an over-detailed diagram
+  `<svg class="diagram" width="600" height="300">`
+
+### SLOP-12: Verbose, redundant text
+LOW | 2 finding(s), 2 unique | top confidence: low | heuristic
+
+- **Avoid:** Do not restate the heading in the paragraph or stack kicker, heading, tagline and body that say the same thing.
+- **Do instead:** One heading, one sentence; move long help or FAQ to its own page.
+
+- `index.html:16` [low] AI-style filler phrase (x5 in file)
+  `<p class="text-lg">Seamlessly elevate your workflow with a cutting-edge, all-in-one platform and unlock the power of your team.</p>`
+- `index.html:32` [low] paragraph restates the heading above it (100% word overlap)
+  `<h2>Why teams switch to Acme Studio</h2>`
+
+### SLOP-26: Sparkle icons
+HIGH | 2 finding(s), 2 unique | top confidence: low
+
+- **Avoid:** Do not use sparkle, star-burst or magic-wand icons as decoration or as an 'AI' affordance.
+- **Do instead:** Use no icon, or a literal icon for the action (search, add, settings).
+
+- `styles.css:37` [low] sparkle/twinkle styles
+  `.sparkle { animation: twinkle 1s infinite; }`
+- `styles.css:38` [low] sparkle/twinkle styles
+  `@keyframes twinkle { to { opacity: .2 } }`
+
+### SLOP-28: Pulsing green dots
+HIGH | 1 finding(s), 1 unique | top confidence: low
+
+- **Avoid:** Do not show a pulsing or decorative green status dot.
+- **Do instead:** If a status is real use a static label ('Live', 'Online'); if not, omit the dot.
+
+- `styles.css:24` [low] pulse/ping keyframes (check whether they animate a status dot)
+  `@keyframes pulse { 0% { opacity: 1 } 50% { opacity: .4 } 100% { opacity: 1 } }`
+
+### SLOP-31: Three icon cards in a row
+MEDIUM | 2 finding(s), 2 unique | top confidence: medium | heuristic
+
+- **Avoid:** Do not build a feature row of three (or four) icon-plus-heading-plus-sentence cards.
+- **Do instead:** Write the features as a list, or lead with one feature and a real image.
+
+- `index.html:41` [medium] grid of 3 icon + heading + text cards
+  `<div class="grid grid-cols-1 md:grid-cols-3 gap-6 features-grid">`
+- `components/FeatureGrid.jsx:4` [low] data array of 3 {icon, title, description} items: likely an icon-card row
+  `{ icon: "zap", title: "Fast", description: "Ships quickly." },`
+
+### SLOP-34: Two-word sentences
+LOW | 1 finding(s), 1 unique | top confidence: low
+
+- **Avoid:** Do not write punchy two-word sentence fragments as body copy.
+- **Do instead:** Write a complete sentence, or drop the line and let the heading stand.
+
+- `components/FeatureGrid.jsx:15` [low] two-word sentence 'Hello there.' (1 in file)
+  `<motion.div initial={{ opacity: 0 }} whileInView={{ opacity: 1 }}>Hello there.</motion.div>`
+
+## Info (volume counts, not scored)
+
+- SLOP-08 Overusing dividers: 4 occurrence(s) in 2 file(s). Separate with spacing; keep a single rule only where two major regions would collide.
+- SLOP-09 Lots of color shades and opacities: 2 occurrence(s) in 2 file(s). Use one brand colour, one neutral, one accent and a small fixed set of opacities.
+- SLOP-18 Squircles: 4 occurrence(s) in 1 file(s). Use a modest, consistent radius (a few px to 0.5rem) or sharp corners; reserve full rounding for pills and avatars.
+
 ## Skipped by context
 
 Matches dropped because of where they sit (not counted above):
@@ -491,6 +484,7 @@ Matches dropped because of where they sit (not counted above):
 
 ## How to use this report
 
-1. Start with `high` confidence findings, then `medium`; treat `low` as prompts for review.
-2. Confirm each finding in context; suppress true false positives with a `slop-ignore SLOP-NN` comment or `--ignore`.
-3. Fix using the **Do instead** line; see `references/slop-indicators.md` for the full rule text.
+1. Fix the **Findings** first, using each indicator's **Do instead** line.
+2. Check the **Review** items by hand; they are often right, but code alone cannot prove them.
+3. For a legitimate exception, add a `slop-ignore SLOP-NN` comment in source, or an entry with a reason (and an `expires` date) to `.slop-audit.json`; a documented brand colour or font goes under `brand`.
+4. Full rule text: `references/slop-indicators.md`.

@@ -13,7 +13,7 @@ It reads source files only (HTML, CSS, templates, components). It never runs or 
 
 ## Preview
 
-![Before and after: a generic AI-styled landing page that trips 26 of 35 indicators, and the same page redesigned along the rules, which trips 0](examples/preview.png)
+![Before and after: a generic AI-styled landing page with 23 scored indicators and a slop score of 69, and the same page redesigned along the rules, which is clean](examples/preview.png)
 
 The same fictional product page twice, section for section, both audited by the script itself. **Before:** trend serif with one italic word, a pill and a pulsing dot above the headline, an uppercase mono eyebrow, cream gradient with a blurry glow, sparkle icons, coloured left borders, numbered cards, unsourced stats, "quiet" and "real" in the copy, two-word fragments and a fade-in on scroll. **After:** still a designed page, not a stripped one: a brand colour, one sans family at normal tracking, a heading that says what the product does, a real product surface (an invoice) instead of decoration, one figure with its source, and the features as an editorial list.
 
@@ -25,7 +25,10 @@ A few tells on the before page still pass unflagged: the italic card text, the b
 
 - Single file: `scripts/slop_audit.py` (Python 3.9+, standard library only)
 - Markdown or JSON report, per-indicator findings with `file:line`, snippet, confidence and fix guidance
-- CI-friendly exit code (`--fail-on N`)
+- Honest scoring: only specific signatures are scored; heuristics are listed for review, volume counts as one info line
+- A snippet repeated in many files (shared header, footer) is listed once with every place it occurs
+- Optional project config (`.slop-audit.json`): brand colours and fonts, waivers with a reason and an expiry date, rule levels, page language
+- CI-friendly exit code (`--fail-on N`, or a rule set to `error`)
 - Ships as an agent skill (`SKILL.md`) and works as a plain CLI
 - Rules live in one inline table, easy to extend
 
@@ -93,7 +96,8 @@ python scripts/slop_audit.py . -o slop-report.md       # write to a file
 python scripts/slop_audit.py . --min-severity medium   # skip low-severity rules
 python scripts/slop_audit.py . --min-confidence medium # hide weak signals
 python scripts/slop_audit.py . --ignore SLOP-12 --ignore "legacy/**,*.stories.tsx"
-python scripts/slop_audit.py . --fail-on 8             # exit 1 if 8+ indicators are tripped
+python scripts/slop_audit.py . --fail-on 8             # exit 1 if 8+ indicators have scored findings
+python scripts/slop_audit.py . --config ci/slop.json   # use this config instead of .slop-audit.json
 python scripts/slop_audit.py --list-rules
 ```
 
@@ -105,10 +109,12 @@ python scripts/slop_audit.py --list-rules
 | `--min-severity low\|medium\|high` | Only run rules at or above this severity |
 | `--min-confidence low\|medium\|high` | Only report findings at or above this confidence |
 | `--ignore X` | Rule ID (`SLOP-12`) or path glob (`legacy/**`); repeatable or comma-separated |
-| `--fail-on N` | Exit 1 when at least N indicators are tripped (0 = never fail, the default) |
-| `--max-per-rule N` | Findings listed per indicator in the Markdown report (default 8) |
+| `--fail-on N` | Exit 1 when at least N indicators have **scored** findings; review and info items never count (0 = never fail, the default) |
+| `--config FILE` | Project config to use (default: `.slop-audit.json` in the scanned folder or a parent, up to the repository root) |
+| `--no-config` | Ignore any `.slop-audit.json` |
+| `--max-per-rule N` | Unique findings listed per indicator in the Markdown report (default 8) |
 
-Exit codes: `0` ok, `1` `--fail-on` threshold reached, `2` bad arguments or path.
+Exit codes: `0` ok, `1` `--fail-on` threshold reached or a rule set to `error` has findings, `2` bad arguments, path or config.
 
 Skipped automatically: `node_modules`, `.git` and other hidden directories, `dist`, `build`, `out`, `.next`-style output, `vendor`, `coverage`, `target`, virtualenvs, `*.min.*` and files that look minified, files over 1.5 MB.
 
@@ -116,32 +122,77 @@ In-source suppression: a comment containing `slop-ignore` (same or previous line
 
 Context-aware skips: matches that are legitimate where they sit are dropped and counted under "Skipped by context" in the report (`summary.skipped` in JSON). They include quotations and reviews (`<blockquote>`, `<q>`, `<cite>`, `itemprop="reviewBody"`), list items, table cells and footers, collapsed `<details>`, text whose `lang` differs from the page, names ending in an initial ("Zsófia S."), skeleton-loader keyframes, centring transforms (`-translate-x-1/2`), hidden toggles (`opacity-0 pointer-events-none`), and single-colour or hairline gradients.
 
+## Reading the report
+
+Every finding lands in one tier:
+
+| Tier | What it holds | Scored |
+| --- | --- | --- |
+| **scored** | Specific signatures at medium or high confidence (a font name, a library, an exact pattern) | yes |
+| **review** | Heuristic indicators and low-confidence matches: often right, never provable from code | no |
+| **info** | Volume counts (SLOP-08 dividers, SLOP-09 palette size, SLOP-18 radii), one line per indicator | no |
+| **waived** | Matches the project config (brand allowlist, an `ignore` entry or selector) | no |
+
+The verdict is `FINDINGS` when anything is scored, `INCOMPLETE` when only review items are left (not a pass until someone checks them) and `CLEAN` otherwise. The score (0-100) weights each indicator with scored findings by severity (1/2/3) and its best scored confidence (0.4/0.7/1.0). `legacy_score` in the JSON keeps the 1.2 formula, which counted every finding, for comparison.
+
+The same snippet in many files counts once: the report shows `x7 in 7 file(s)` and the places. The JSON has `summary` (verdict, score, `by_tier`, `unique_findings`, `skipped`, `notes`), `indicators` (status `TRIPPED`, `REVIEW`, `INFO`, `WAIVED` or `clean`, with counts per tier), `groups` (one per unique finding with its `locations`) and the flat `findings` list (each with its `tier` and, if waived, a `note`).
+
+## Project config
+
+Put a `.slop-audit.json` at the project root (the script looks in the scanned folder and its parents up to the repository root), or pass `--config FILE`. Full example: [`examples/slop-audit.example.json`](examples/slop-audit.example.json).
+
+```json
+{
+  "lang": ["en", "hu"],
+  "brand": { "allow_colors": ["#f2ebd9"], "allow_fonts": ["Source Serif 4"] },
+  "ignore": [
+    { "rule": "SLOP-35", "path": "partials/header.html", "reason": "menu toggle", "expires": "2027-06-01" },
+    { "rule": "SLOP-12", "selector": "details p", "reason": "user-submitted notes" }
+  ],
+  "ignore_selectors": ["[data-ugc]"],
+  "levels": { "SLOP-08": "info", "SLOP-05": "error" }
+}
+```
+
+| Key | Effect |
+| --- | --- |
+| `lang` | Language of text without a `lang` attribute (first entry). The English word lists skip text in other languages. |
+| `brand.allow_colors` | Cream findings (SLOP-25) whose colours are all listed become `WAIVED (brand colour)`, not silent. |
+| `brand.allow_fonts` | SLOP-05 and SLOP-19 findings naming a listed font are waived. |
+| `ignore` | Waivers: any of `rule` (an ID, a list or `*`), `path` (glob), `selector`; plus `reason` and an optional `expires` (YYYY-MM-DD). An expired waiver stops applying and the report notes it. |
+| `ignore_selectors` | Waive every rule inside these elements. Selectors: `tag`, `.class`, `#id`, `[attr]`, `[attr=value]`, combined (`div.note`) and separated by spaces for descendants (`details p`). |
+| `levels` | Per rule: `off` (not run), `info`, `warn` (default) or `error` (always scored, and any finding makes the run exit 1). |
+
+Waived findings are listed in their own section with the reason, so the exceptions stay visible. In-source `slop-ignore` comments still work and drop the finding entirely.
+
 ## Sample output
 
 Excerpt from [`examples/sample-report.md`](examples/sample-report.md), generated from the synthetic fixture in `tests/fixtures/sloppy`:
 
 ```text
-**Indicators tripped: 35 / 35** | Findings: 96 | Slop score: 85/100 (0 = clean)
+**Verdict: FINDINGS** (slop indicators found) | Slop score: 74/100 (0 = clean)
 
-| ID | Indicator | Group | Severity | Status | Findings | Files | Top confidence |
-| SLOP-02 | Pills above the headline | Layout & containers | high | TRIPPED | 2 | 2 | high |
-| SLOP-05 | Instrument Serif | Typography | high | TRIPPED | 2 | 2 | high |
-| SLOP-06 | Negative letter-spacing | Typography | medium | TRIPPED | 2 | 2 | high |
+Indicators: 25 scored, 7 to review, of 35 checked | Findings: 96 (94 unique) | scored 65, review 21, info 10, waived 0
+
+| ID | Indicator | Group | Severity | Status | Findings | Unique | Files | Top confidence |
+| SLOP-01 | Tags / pills (heuristic) | Typography | medium | REVIEW | 1 | 1 | 1 | low |
+| SLOP-05 | Instrument Serif | Typography | high | TRIPPED | 2 | 2 | 2 | high |
+| SLOP-08 | Overusing dividers (heuristic) | Layout & containers | low | INFO | 4 | 4 | 2 | low |
 
 ### SLOP-06: Negative letter-spacing
+MEDIUM | 2 finding(s), 2 unique | top confidence: high
+
 - **Avoid:** Do not tighten tracking on headings or big numerals.
 - **Do instead:** Use letter-spacing: 0 or slightly positive tracking; never tighten display type.
 - `styles.css:11` [high] negative letter-spacing
   `h1, h2 { letter-spacing: -0.04em; }`
 ```
 
-The clean fixture (`tests/fixtures/clean`) trips 0 of 35. The false-positive fixture (`tests/fixtures/false-positives`: quotations, scoring rules, names with initials, Hungarian notes, a loader, an underline gradient, a centred toggle) trips only SLOP-25, because its cream background is a brand choice the script cannot know about.
-
-The score weights each tripped indicator by severity (1/2/3) and its best confidence (0.4/0.7/1.0), normalised to 0-100.
+The clean fixture (`tests/fixtures/clean`) is `CLEAN`. The false-positive fixture (`tests/fixtures/false-positives`: quotations, scoring rules, names with initials, Hungarian notes, a loader, an underline gradient, a centred toggle) trips only SLOP-25, because its cream background is a brand choice; with `"brand": {"allow_colors": ["#f2ebd9", "#e8dfc6"]}` in the config it is `CLEAN` too.
 
 ## CI example
 
-GitHub Actions, failing the build when 6 or more indicators are tripped at medium confidence or better:
+GitHub Actions, failing the build when 6 or more indicators have scored findings at medium confidence or better:
 
 ```yaml
 name: design-slop
@@ -197,7 +248,8 @@ Run the tests with `python -m unittest discover -s tests -v`, and check the skil
 
 - Static analysis only: no rendering, no computed styles, no JavaScript execution. A class can be defined in a stylesheet this script never sees.
 - Regex and heuristics: expect false positives (legitimate mono code samples, skeleton loaders, sourced stats elsewhere) and false negatives (styles assembled at runtime, design tokens hidden in a build step).
-- Heuristic-only indicators (SLOP-01, 07, 08, 09, 10, 11, 12, 18, 31) are weak by nature; use them as review prompts.
+- Heuristic-only indicators (SLOP-01, 07, 08, 09, 10, 11, 12, 18, 31) are weak by nature: they land in the review or info tier and never move the score.
+- Config selectors match simple elements only (no `>`, `+`, `:not()`); a descendant selector checks that each part encloses the match, not their order.
 - Copy checks use English word lists ("quiet", "real", the filler list). The filler, "real/truly", two-word and heading-overlap checks skip text marked with another `lang`; unmarked text is treated as English.
 - Tailwind theme overrides are unknown: `tracking-tight` is reported at medium confidence because it is negative in the default theme only.
 - Files over 1.5 MB and minified files are skipped.

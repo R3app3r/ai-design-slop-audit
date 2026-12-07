@@ -254,6 +254,117 @@ class FalsePositives(unittest.TestCase):
         self.assertEqual(slop.WORD_RX.findall("miniatúra első lépésben"), ["miniatúra", "első", "lépésben"])
 
 
+def status(res, rid):
+    return next(i["status"] for i in res["indicators"] if i["id"] == rid)
+
+
+def audit_files(files, config=False, today="2027-01-01"):
+    """Audit a throwaway project {relative path: content}; config=False ignores any .slop-audit.json."""
+    with tempfile.TemporaryDirectory() as d:
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(d, rel)) or d, exist_ok=True)
+            write(os.path.join(d, rel), text)
+        return slop.audit(d, config=config, today=today)
+
+
+PAGE = '<!doctype html><html lang="en"><head><title>T</title></head><body>\n%s\n</body></html>\n'
+
+
+class ProjectConfig(unittest.TestCase):
+    def test_brand_colour_is_waived_not_silenced(self):
+        fp = os.path.join(FIX, "false-positives")
+        res = slop.audit(fp, config={"brand": {"allow_colors": ["#F2EBD9", "#e8dfc6"]}})
+        self.assertEqual(status(res, "SLOP-25"), "WAIVED")
+        self.assertEqual((res["summary"]["verdict"], res["summary"]["score"]), ("CLEAN", 0))
+        self.assertEqual(res["summary"]["by_tier"]["waived"], 1)
+        self.assertIn("brand colour", render(res))
+        self.assertEqual(status(slop.audit(fp, config={"brand": {"allow_colors": ["#ffffff"]}}), "SLOP-25"), "TRIPPED")
+
+    def test_waiver_expiry(self):
+        cfg = {"ignore": [{"rule": "SLOP-32", "reason": "client quote", "expires": "2027-06-01"}]}
+        files = {"index.html": PAGE % "<p>It is really pretty.</p>"}
+        self.assertEqual(status(audit_files(files, cfg, today="2027-05-31"), "SLOP-32"), "WAIVED")
+        res = audit_files(files, cfg, today="2027-06-02")
+        self.assertEqual(status(res, "SLOP-32"), "TRIPPED")
+        self.assertTrue(any("waiver expired 2027-06-01" in n for n in res["summary"]["notes"]))
+
+    def test_path_and_selector_waivers(self):
+        files = {"index.html": PAGE % '<p class="ugc note">It is really pretty.</p>\n<p>Really good.</p>',
+                 "legacy/old.html": PAGE % "<p>It is really old.</p>"}
+        res = audit_files(files, {"ignore_selectors": ["p.ugc"],
+                                  "ignore": [{"rule": "SLOP-32", "path": "legacy/**", "reason": "frozen pages"}]})
+        tiers = sorted((f["file"], f["tier"]) for f in res["findings"] if f["rule"] == "SLOP-32")
+        self.assertEqual(tiers, [("index.html", "scored"), ("index.html", "waived"), ("legacy/old.html", "waived")])
+
+    def test_levels(self):
+        files = {"index.html": PAGE % "<p>It is really pretty.</p>"}
+        self.assertEqual(status(audit_files(files, {"levels": {"SLOP-32": "info"}}), "SLOP-32"), "INFO")
+        res = audit_files(files, {"levels": {"SLOP-32": "off"}})
+        self.assertEqual(res["summary"]["indicators_checked"], 34)
+        self.assertEqual(audit_files(files, {"levels": {"SLOP-32": "error"}})["summary"]["error_rules"], ["SLOP-32"])
+
+    def test_default_language(self):
+        files = {"index.html": "<html><body><p>Ez really egy mondat.</p></body></html>\n"}
+        self.assertEqual(status(audit_files(files), "SLOP-32"), "TRIPPED")
+        self.assertEqual(status(audit_files(files, {"lang": ["hu", "en"]}), "SLOP-32"), "clean")
+
+    def test_discovery_stops_at_the_repo_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "repo", ".git"))
+            os.makedirs(os.path.join(d, "repo", "site"))
+            write(os.path.join(d, "repo", "site", "index.html"), PAGE % "<p>It is really pretty.</p>")
+            write(os.path.join(d, ".slop-audit.json"), '{"levels": {"SLOP-32": "off"}}')
+            self.assertIsNone(slop.audit(os.path.join(d, "repo", "site"))["config"])
+            write(os.path.join(d, "repo", ".slop-audit.json"), '{"levels": {"SLOP-32": "info"}}')
+            res = slop.audit(os.path.join(d, "repo", "site"))
+            self.assertTrue(res["config"].endswith(".slop-audit.json"))
+            self.assertEqual(status(res, "SLOP-32"), "INFO")
+            self.assertEqual(status(slop.audit(os.path.join(d, "repo", "site"), config=False), "SLOP-32"), "TRIPPED")
+
+    def test_bad_config(self):
+        for bad in ({"colours": []}, {"levels": {"SLOP-99": "info"}}, {"ignore": [{"reason": "x"}]},
+                    {"ignore_selectors": ["div > p"]}, {"ignore": [{"rule": "SLOP-01", "expires": "soon"}]}):
+            with self.assertRaises(slop.ConfigError, msg=bad):
+                slop.parse_config(bad)
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "index.html"), PAGE % "<p>x</p>")
+            write(os.path.join(d, ".slop-audit.json"), "{not json")
+            self.assertEqual(run_cli(d).returncode, 2)
+            self.assertEqual(run_cli(d, "--no-config").returncode, 0)
+
+
+def render(res):
+    return slop.render_md(res)
+
+
+class TiersAndGrouping(unittest.TestCase):
+    def test_shared_snippet_is_one_unique_finding(self):
+        files = {"%s.html" % n: PAGE % "<p>It is really pretty.</p>" for n in ("a", "b", "c")}
+        res = audit_files(files)
+        g = [g for g in res["groups"] if g["rule"] == "SLOP-32"]
+        self.assertEqual((len(g), len(g[0]["locations"])), (1, 3))
+        self.assertEqual((res["summary"]["total_findings"], res["summary"]["unique_findings"]), (3, 1))
+        self.assertIn("x3 in 3 file(s)", render(res))
+
+    def test_review_only_is_incomplete_and_unscored(self):
+        res = audit_files({"index.html": PAGE % "<p>The rate rose to 37% this year.</p>"})
+        self.assertEqual(status(res, "SLOP-33"), "REVIEW")
+        self.assertEqual((res["summary"]["verdict"], res["summary"]["score"]), ("INCOMPLETE", 0))
+
+    def test_volume_heuristics_are_info(self):
+        res = slop.audit(os.path.join(FIX, "sloppy"), config=False)
+        for rid in sorted(slop.DEFAULT_INFO):
+            self.assertEqual(status(res, rid), "INFO", rid)
+        self.assertLess(res["summary"]["score"], res["summary"]["legacy_score"])
+
+    def test_fail_on_counts_scored_indicators_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "index.html"), PAGE % "<p>The rate rose to 37% this year.</p>")
+            self.assertEqual(run_cli(d, "--fail-on", "1").returncode, 0)
+            write(os.path.join(d, ".slop-audit.json"), '{"levels": {"SLOP-33": "error"}}')
+            self.assertEqual(run_cli(d).returncode, 1)
+
+
 class DocsInSync(unittest.TestCase):
     def test_rule_count_matches_the_docs(self):
         n = len(slop.RULES)

@@ -5,7 +5,7 @@ description: >-
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.2"
+  version: "1.3"
 ---
 
 # AI design slop audit
@@ -29,15 +29,17 @@ python scripts/slop_audit.py <path> [--format md|json] [--min-severity low|mediu
 
 - Python 3.9+, standard library only. `<path>` is a project directory or one file.
 - Skips `node_modules`, `.git`, `dist`, `build`, `.next`, `vendor`, hidden dirs and minified files.
-- `--fail-on N` exits 1 when at least N indicators are tripped (default 0 = never fail). Exit 2 = bad path.
+- `--fail-on N` exits 1 when at least N indicators have scored findings (default 0 = never fail). Exit 2 = bad path or config.
+- A `.slop-audit.json` in the scanned folder or a parent is read automatically (`--config FILE`, `--no-config`). See `examples/slop-audit.example.json`.
 - `--list-rules` prints the rule table. Use `--format json` when you need every finding.
 
 ## Read the report
 
-1. The summary table lists all 35 indicators: status, finding count, files, top confidence. The score is 0 (clean) to 100.
-2. Each tripped indicator lists `file:line`, a confidence and the matched snippet.
-3. Confidence: `high` = specific signature (font name, library, exact pattern); `medium` = strong pattern with legitimate uses; `low` = weak signal for human review.
-4. Indicators tagged *heuristic* (SLOP-01, 07, 08, 09, 10, 11, 12, 18, 31) cannot be proven by code; treat them as prompts, never as failures on their own.
+1. The verdict comes first: `FINDINGS` (something is scored), `INCOMPLETE` (only review items; not a pass until you check them) or `CLEAN`. The score is 0 (clean) to 100 and counts scored findings only.
+2. Tiers: **Findings** (scored, specific signatures) are what to fix. **Review** holds heuristic indicators and low-confidence matches: check each one by eye. **Info** lists volume counts (dividers, palette, radii) once per indicator. **Waived** matches the project config, with its reason.
+3. A snippet repeated across files (shared header or footer) appears once as `xN in N file(s)`: fix it once, in the shared partial.
+4. Confidence: `high` = specific signature (font name, library, exact pattern); `medium` = strong pattern with legitimate uses; `low` = weak signal for human review.
+5. Notes under the summary flag expired waivers and waivers without a reason; mention them in your report back.
 
 ## Triage false positives
 
@@ -51,7 +53,7 @@ Open the file at each finding before acting. Typical remaining false positives:
 - Stats that are sourced in a place the script cannot see (footnote on another page).
 - "real" in "real estate", "quiet" in a product that is literally about noise.
 
-Silence a confirmed false positive with a comment `slop-ignore SLOP-NN` on the same or previous line, `slop-ignore-file` near the top of a file, or `--ignore SLOP-NN` / `--ignore "path/**"`. Do not silence an indicator just to pass.
+Silence a confirmed false positive with a comment `slop-ignore SLOP-NN` on the same or previous line, `slop-ignore-file` near the top of a file, or `--ignore SLOP-NN` / `--ignore "path/**"`. Where comments cannot go (generated or saved HTML) or the exception is a project decision, propose a `.slop-audit.json` entry instead: a documented brand colour or font under `brand`, otherwise an `ignore` entry with `rule`, `path` or `selector`, a `reason` and an `expires` date. Ask the user before adding a waiver; do not silence an indicator just to pass.
 
 ## Propose fixes
 
