@@ -242,7 +242,7 @@ Rule("SLOP-36", "Example indicator", "Typography", "medium",
 - Context helpers for filters and checks: `ctx.in_quotation(off)`, `ctx.inside(off, ("li", "td"))`, `ctx.is_english(off)`, `ctx.foreign(off)`. Drop a match with `return ctx.skip("in a quotation")` so the report counts it.
 - The built-in rule IDs must stay `SLOP-01..35` (a test asserts it). Add the matching entry to `references/slop-indicators.md` and a case to `tests/`; for a false-positive fix, add the false case next to a true one in `FalsePositives`.
 
-Run the tests with `python -m unittest discover -s tests -v`, and check the skill file with `python .github/scripts/validate_skill.py .` (CI runs both).
+Run the tests with `python -m unittest discover -s tests -v`, and check the skill file with `python .github/scripts/validate_skill.py .` (CI runs both). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Limitations
 
