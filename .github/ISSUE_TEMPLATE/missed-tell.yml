@@ -1,0 +1,33 @@
+name: Missed tell
+description: The audit misses an AI design slop pattern.
+labels: ["missed tell"]
+body:
+  - type: input
+    id: rule
+    attributes:
+      label: Rule
+      description: The indicator it should trip (SLOP-NN), or "new" for a pattern no rule covers.
+    validations:
+      required: true
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Minimal snippet
+      description: The smallest HTML, CSS or JSX that shows the pattern. Remove anything private.
+      render: html
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is slop
+      description: What makes it read as generated rather than designed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: slop_audit.py 1.5.0
+    validations:
+      required: true

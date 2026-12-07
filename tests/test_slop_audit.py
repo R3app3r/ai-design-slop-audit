@@ -333,6 +333,108 @@ class ProjectConfig(unittest.TestCase):
             self.assertEqual(run_cli(d, "--no-config").returncode, 0)
 
 
+SERIF = "h1 { font-family: 'Instrument Serif', serif; }\n"
+
+
+class InlineWaiversAndBaseline(unittest.TestCase):
+    def tiers(self, res, rid):
+        return [(f["tier"], f["note"]) for f in res["findings"] if f["rule"] == rid]
+
+    def test_inline_reason_makes_a_visible_waiver(self):
+        css = '/* slop-ignore SLOP-05 reason:"licensed brand font" expires:2027-06-01 */\n' + SERIF
+        res = audit_files({"a.css": css}, today="2027-05-31")
+        self.assertEqual(status(res, "SLOP-05"), "WAIVED")
+        self.assertEqual(self.tiers(res, "SLOP-05"), [("waived", "slop-ignore: licensed brand font (until 2027-06-01)")])
+        self.assertEqual(res["summary"]["inline_waivers"]["waived"], 1)
+
+    def test_expired_inline_waiver_resurfaces_with_the_date(self):
+        css = "/* slop-ignore SLOP-05 reason='brand' expires=2027-06-01 */\n" + SERIF
+        res = audit_files({"a.css": css}, today="2027-06-02")
+        self.assertEqual(status(res, "SLOP-05"), "TRIPPED")
+        self.assertTrue(any("expired 2027-06-01" in f["message"] for f in res["findings"] if f["rule"] == "SLOP-05"))
+        self.assertTrue(any("a.css:2 SLOP-05 expired 2027-06-01" in n for n in res["summary"]["notes"]))
+
+    def test_reasonless_inline_waiver_still_drops_but_is_counted(self):
+        res = audit_files({"a.css": "/* slop-ignore SLOP-05 */\n" + SERIF})
+        self.assertEqual(status(res, "SLOP-05"), "clean")
+        self.assertGreaterEqual(res["summary"]["inline_waivers"]["no_reason"], 1)
+        self.assertTrue(any("without a reason" in n for n in res["summary"]["notes"]))
+
+    def test_file_level_waiver_with_reason(self):
+        css = '/* slop-ignore-file SLOP-05 reason:"vendor theme" */\n.a{}\n' + SERIF
+        res = audit_files({"a.css": css})
+        self.assertEqual(self.tiers(res, "SLOP-05"), [("waived", "slop-ignore: vendor theme")])
+
+    def test_baseline_waives_known_and_reports_new(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "a.css"), SERIF)
+            base = os.path.join(d, "baseline.json")  # .json is not scanned
+            self.assertEqual(run_cli(d, "--no-config", "--write-baseline", base).returncode, 0)
+            self.assertEqual(run_cli(d, "--no-config", "--baseline", base, "--fail-on", "1").returncode, 0)
+            # moving the finding down a line keeps it known
+            write(os.path.join(d, "a.css"), "\n\n" + SERIF)
+            self.assertEqual(run_cli(d, "--no-config", "--baseline", base, "--fail-on", "1").returncode, 0)
+            write(os.path.join(d, "b.css"), ".hero { background: linear-gradient(90deg, #7c3aed, #ec4899); }\n")
+            out = run_cli(d, "--no-config", "--baseline", base, "--fail-on", "1", "--format", "json")
+            self.assertEqual(out.returncode, 1)
+            data = json.loads(out.stdout)
+            self.assertEqual(data["summary"]["baseline"], {"known": 1, "matched": 1, "no_longer_found": 0})
+            live = {f["file"] for f in data["findings"] if f["tier"] == "scored"}
+            self.assertEqual(live, {"b.css"})
+
+    def test_bad_baseline_exits_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "a.css"), SERIF)
+            write(os.path.join(d, "x.json"), '{"fingerprints": "nope"}')
+            self.assertEqual(run_cli(d, "--baseline", os.path.join(d, "x.json")).returncode, 2)
+            self.assertEqual(run_cli(d, "--baseline", os.path.join(d, "missing.json")).returncode, 2)
+
+
+FILLER_P = "<p>We leverage seamless, cutting-edge tools.</p>"
+
+
+class LanguageAndLexicon(unittest.TestCase):
+    def page(self, lang, body):
+        return '<!doctype html><html lang="%s"><head><title>T</title></head><body>\n%s\n</body></html>\n' % (lang, body)
+
+    def test_filler_only_judged_in_its_language(self):
+        self.assertEqual(status(audit_files({"i.html": self.page("hu", FILLER_P)}), "SLOP-12"), "clean")
+        self.assertEqual(status(audit_files({"i.html": self.page("en", FILLER_P)}), "SLOP-12"), "REVIEW")
+        mixed = self.page("en", '<div lang="hu">%s</div>' % FILLER_P)
+        res = audit_files({"i.html": mixed})
+        self.assertEqual(status(res, "SLOP-12"), "clean")
+        self.assertIn("in another language", res["summary"]["skipped"]["SLOP-12"])
+
+    def test_project_lexicon_adds_a_language(self):
+        body = "<p>Prémium minőség, prémium élmény, prémium szolgáltatás.</p>"
+        files = {"i.html": self.page("hu", body)}
+        self.assertEqual(status(audit_files(files), "SLOP-12"), "clean")
+        res = audit_files(files, {"lexicon": {"hu": {"filler": ["prémium"]}}})
+        self.assertEqual(status(res, "SLOP-12"), "REVIEW")
+        msgs = [f["message"] for f in res["findings"] if f["rule"] == "SLOP-12"]
+        self.assertEqual(msgs, ["AI-style filler phrase (x3 in file)"])   # one line: one finding
+
+    def test_project_lexicon_extends_english(self):
+        files = {"i.html": self.page("en", "<p>Our synergy creates synergy and more synergy.</p>")}
+        self.assertEqual(status(audit_files(files, {"lexicon": {"en": {"filler": ["synergy"]}}}), "SLOP-12"), "REVIEW")
+        two = {"i.html": self.page("en", "<p>Hello there.</p><p>Big plans.</p><p>Go now.</p>")}
+        self.assertNotEqual(status(audit_files(two), "SLOP-34"), "clean")
+        cfg = {"lexicon": {"en": {"courtesy": ["hello there", "big plans", "go now"]}}}
+        self.assertEqual(status(audit_files(two, cfg), "SLOP-34"), "clean")
+
+    def test_bad_lexicon(self):
+        for bad in ({"lexicon": []}, {"lexicon": {"hu": {"fillers": ["x"]}}}, {"lexicon": {"hu": {"filler": "x"}}},
+                    {"lexicon": {"not a code": {"filler": ["x"]}}}):
+            with self.assertRaises(slop.ConfigError, msg=bad):
+                slop.parse_config(bad)
+
+    def test_list_rules_marks_language_sensitive(self):
+        out = run_cli("--list-rules").stdout
+        marked = {l.split()[0] for l in out.splitlines() if "language-sensitive)" in l}
+        self.assertEqual(marked, {r.id for r in slop.RULES if r.lang_sensitive})
+        self.assertEqual(marked, {"SLOP-12", "SLOP-32", "SLOP-34"})
+
+
 def render(res):
     return slop.render_md(res)
 

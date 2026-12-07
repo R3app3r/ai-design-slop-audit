@@ -30,6 +30,10 @@ inputs:
     description: Comma-separated rule IDs (SLOP-12) or path globs (legacy/**) to skip.
     required: false
     default: ""
+  baseline:
+    description: Baseline file written with --write-baseline. Its findings are waived, so only new ones count.
+    required: false
+    default: ""
   format:
     description: Report format, md, json or sarif. Use sarif with github/codeql-action/upload-sarif for code scanning.
     required: false
@@ -68,6 +72,7 @@ runs:
         SLOP_MIN_SEVERITY: ${{ inputs.min-severity }}
         SLOP_CONFIG: ${{ inputs.config }}
         SLOP_IGNORE: ${{ inputs.ignore }}
+        SLOP_BASELINE: ${{ inputs.baseline }}
         SLOP_FORMAT: ${{ inputs.format }}
         SLOP_OUTPUT: ${{ inputs.output }}
       run: |
@@ -75,6 +80,7 @@ runs:
               --min-confidence "$SLOP_MIN_CONFIDENCE" --min-severity "$SLOP_MIN_SEVERITY")
         if [ -n "$SLOP_CONFIG" ]; then args+=(--config "$SLOP_CONFIG"); fi
         if [ -n "$SLOP_IGNORE" ]; then args+=(--ignore "$SLOP_IGNORE"); fi
+        if [ -n "$SLOP_BASELINE" ]; then args+=(--baseline "$SLOP_BASELINE"); fi
         code=0
         python "$SLOP_SCRIPT" "${args[@]}" || code=$?
         echo "report=$SLOP_OUTPUT" >> "$GITHUB_OUTPUT"

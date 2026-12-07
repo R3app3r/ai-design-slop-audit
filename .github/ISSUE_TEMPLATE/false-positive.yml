@@ -1,0 +1,42 @@
+name: False positive
+description: The audit flags something that is not AI design slop.
+labels: ["false positive"]
+body:
+  - type: input
+    id: rule
+    attributes:
+      label: Rule
+      description: The indicator ID from the report.
+      placeholder: SLOP-33
+    validations:
+      required: true
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Minimal snippet
+      description: The smallest HTML, CSS or JSX that reproduces the finding. Remove anything private.
+      render: html
+    validations:
+      required: true
+  - type: textarea
+    id: finding
+    attributes:
+      label: What the report says
+      description: The finding line from the report (location, confidence, message).
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is not slop here
+      description: For example a sourced statistic, a quotation, a brand font, text in another language.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `python scripts/slop_audit.py --version`.
+      placeholder: slop_audit.py 1.5.0
+    validations:
+      required: true

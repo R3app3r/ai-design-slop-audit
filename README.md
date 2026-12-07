@@ -99,7 +99,7 @@ python ai-design-slop-audit/scripts/slop_audit.py path/to/project
 No packages to install. To get a `slop-audit` command instead, install it with pip from a release tag:
 
 ```bash
-pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.4.0"
+pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.5.0"
 slop-audit path/to/project
 ```
 
@@ -115,6 +115,8 @@ python scripts/slop_audit.py . --min-confidence medium # hide weak signals
 python scripts/slop_audit.py . --ignore SLOP-12 --ignore "legacy/**,*.stories.tsx"
 python scripts/slop_audit.py . --fail-on 8             # exit 1 if 8+ indicators have scored findings
 python scripts/slop_audit.py . --config ci/slop.json   # use this config instead of .slop-audit.json
+python scripts/slop_audit.py . --write-baseline slop-baseline.json  # record today's findings once
+python scripts/slop_audit.py . --baseline slop-baseline.json --fail-on 1  # then fail only on new ones
 python scripts/slop_audit.py --list-rules
 ```
 
@@ -129,13 +131,21 @@ python scripts/slop_audit.py --list-rules
 | `--fail-on N` | Exit 1 when at least N indicators have **scored** findings; review and info items never count (0 = never fail, the default) |
 | `--config FILE` | Project config to use (default: `.slop-audit.json` in the scanned folder or a parent, up to the repository root) |
 | `--no-config` | Ignore any `.slop-audit.json` |
+| `--write-baseline FILE` | Record every current finding (except info counts) in FILE and exit 0 |
+| `--baseline FILE` | Waive the findings recorded in FILE (note `baseline`); new ones count as usual. A finding is matched by rule, file, its text and its occurrence in the file, so moving it to another line keeps it known. The report notes how many baseline entries are no longer found |
 | `--max-per-rule N` | Unique findings listed per indicator in the Markdown report (default 8) |
 
 Exit codes: `0` ok, `1` `--fail-on` threshold reached or a rule set to `error` has findings, `2` bad arguments, path or config.
 
 Skipped automatically: `node_modules`, `.git` and other hidden directories, `dist`, `build`, `out`, `.next`-style output, `vendor`, `coverage`, `target`, virtualenvs, `*.min.*` and files that look minified, files over 1.5 MB.
 
-In-source suppression: a comment containing `slop-ignore` (same or previous line), optionally with IDs (`slop-ignore SLOP-24`), or `slop-ignore-file` in the first 2000 characters of a file.
+In-source suppression: a comment containing `slop-ignore` (same or previous line), optionally with IDs, a reason and an expiry date, or `slop-ignore-file` in the first 2000 characters of a file:
+
+```html
+<!-- slop-ignore SLOP-05 reason:"licensed brand font" expires:2027-06-01 -->
+```
+
+With a reason the finding stays in the report as waived, with the reason. Without one it is dropped, as in earlier versions, and the summary counts how many were dropped that way. After the `expires` date the finding is reported again, with the date in its message.
 
 Context-aware skips: matches that are legitimate where they sit are dropped and counted under "Skipped by context" in the report (`summary.skipped` in JSON). They include quotations and reviews (`<blockquote>`, `<q>`, `<cite>`, `itemprop="reviewBody"`), list items, table cells and footers, collapsed `<details>`, text whose `lang` differs from the page, names ending in an initial ("Zsófia S."), skeleton-loader keyframes, centring transforms (`-translate-x-1/2`), hidden toggles (`opacity-0 pointer-events-none`), and single-colour or hairline gradients.
 
@@ -148,11 +158,11 @@ Every finding lands in one tier:
 | **scored** | Specific signatures at medium or high confidence (a font name, a library, an exact pattern) | yes |
 | **review** | Heuristic indicators and low-confidence matches: often right, never provable from code | no |
 | **info** | Volume counts (SLOP-08 dividers, SLOP-09 palette size, SLOP-18 radii), one line per indicator | no |
-| **waived** | Matches the project config (brand allowlist, an `ignore` entry or selector) | no |
+| **waived** | Matches the project config (brand allowlist, an `ignore` entry or selector), a `slop-ignore` comment with a reason, or the baseline | no |
 
 The verdict is `FINDINGS` when anything is scored, `INCOMPLETE` when only review items are left (not a pass until someone checks them) and `CLEAN` otherwise. The score (0-100) weights each indicator with scored findings by severity (1/2/3) and its best scored confidence (0.4/0.7/1.0). `legacy_score` in the JSON keeps the 1.2 formula, which counted every finding, for comparison.
 
-The same snippet in many files counts once: the report shows `x7 in 7 file(s)` and the places. The JSON has `summary` (verdict, score, `by_tier`, `unique_findings`, `skipped`, `notes`), `indicators` (status `TRIPPED`, `REVIEW`, `INFO`, `WAIVED` or `clean`, with counts per tier), `groups` (one per unique finding with its `locations`) and the flat `findings` list (each with its `tier` and, if waived, a `note`).
+The same snippet in many files counts once: the report shows `x7 in 7 file(s)` and the places. The JSON has `summary` (verdict, score, `by_tier`, `unique_findings`, `skipped`, `inline_waivers`, `baseline`, `notes`), `indicators` (status `TRIPPED`, `REVIEW`, `INFO`, `WAIVED` or `clean`, with counts per tier), `groups` (one per unique finding with its `locations`) and the flat `findings` list (each with its `tier`, a stable `fingerprint` and, if waived, a `note`).
 
 ## Project config
 
@@ -167,7 +177,8 @@ Put a `.slop-audit.json` at the project root (the script looks in the scanned fo
     { "rule": "SLOP-12", "selector": "details p", "reason": "user-submitted notes" }
   ],
   "ignore_selectors": ["[data-ugc]"],
-  "levels": { "SLOP-08": "info", "SLOP-05": "error" }
+  "levels": { "SLOP-08": "info", "SLOP-05": "error" },
+  "lexicon": { "hu": { "filler": ["prémium minőség"] }, "en": { "courtesy": ["all set"] } }
 }
 ```
 
@@ -179,8 +190,9 @@ Put a `.slop-audit.json` at the project root (the script looks in the scanned fo
 | `ignore` | Waivers: any of `rule` (an ID, a list or `*`), `path` (glob), `selector`; plus `reason` and an optional `expires` (YYYY-MM-DD). An expired waiver stops applying and the report notes it. |
 | `ignore_selectors` | Waive every rule inside these elements. Selectors: `tag`, `.class`, `#id`, `[attr]`, `[attr=value]`, combined (`div.note`) and separated by spaces for descendants (`details p`). |
 | `levels` | Per rule: `off` (not run), `info`, `warn` (default) or `error` (always scored, and any finding makes the run exit 1). |
+| `lexicon` | Word lists of the language-sensitive rules (SLOP-12, 32, 34, marked in `--list-rules`), per language code: `filler` (phrases, matched as written), `stop_words`, `abbreviations`, `courtesy` (two-word phrases that are not slop). They add to the built-in English lists. For SLOP-12, a language with its own `filler` list is judged in that language and one without is skipped; SLOP-32 and SLOP-34 stay English-only. |
 
-Waived findings are listed in their own section with the reason, so the exceptions stay visible. In-source `slop-ignore` comments still work and drop the finding entirely.
+Waived findings are listed in their own section with the reason, so the exceptions stay visible. A `slop-ignore` comment with a reason is listed there too; one without a reason drops the finding.
 
 ## Sample output
 
@@ -223,7 +235,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: R3app3r/ai-design-slop-audit@v1.4.0 # or pin the commit SHA of the tag
+      - uses: R3app3r/ai-design-slop-audit@v1.5.0 # or pin the commit SHA of the tag
         with:
           path: src
           min-confidence: medium
@@ -244,6 +256,7 @@ jobs:
 | `min-confidence` / `min-severity` | `low` | Same as the CLI options |
 | `config` | (auto) | Path to a `.slop-audit.json` |
 | `ignore` | (none) | Comma-separated rule IDs or path globs |
+| `baseline` | (none) | Baseline file from `--write-baseline`; only new findings count |
 | `format` | `md` | `md`, `json` or `sarif` |
 | `output` | `slop-report.md` | Report file |
 | `python-version` | `3.12` | Python to set up; empty uses the runner's |
@@ -260,7 +273,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: R3app3r/ai-design-slop-audit@v1.4.0
+  - uses: R3app3r/ai-design-slop-audit@v1.5.0
     continue-on-error: true
     with:
       format: sarif
@@ -278,7 +291,7 @@ steps:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/R3app3r/ai-design-slop-audit
-    rev: v1.4.0
+    rev: v1.5.0
     hooks:
       - id: slop-audit
         # default args: [".", "--fail-on", "1", "--min-confidence", "medium"]
@@ -313,10 +326,11 @@ Rule("SLOP-36", "Example indicator", "Typography", "medium",
 - `min_count=N` reports only when a file has at least N matches (for "overused" indicators).
 - `flt=` is an optional filter `(match, ctx, view) -> bool | confidence` to drop or re-grade a match.
 - Check functions get `ctx` (`ctx.raw`, `ctx.css_text()`, `ctx.blocks()`, `ctx.class_spans()`, `ctx.view("markup")`, `ctx.emit(...)`).
-- Context helpers for filters and checks: `ctx.in_quotation(off)`, `ctx.inside(off, ("li", "td"))`, `ctx.is_english(off)`, `ctx.foreign(off)`. Drop a match with `return ctx.skip("in a quotation")` so the report counts it.
+- Context helpers for filters and checks: `ctx.in_quotation(off)`, `ctx.inside(off, ("li", "td"))`, `ctx.lang_code(off)`, `ctx.is_english(off)`, `ctx.foreign(off)`. Drop a match with `return ctx.skip("in a quotation")` so the report counts it.
+- A rule built on English words sets `lang_sensitive=True` and takes its words from `LEXICON` (`ctx.cfg.lexicon`), so a project can extend them per language.
 - The built-in rule IDs must stay `SLOP-01..35` (a test asserts it). Add the matching entry to `references/slop-indicators.md` and a case to `tests/`; for a false-positive fix, add the false case next to a true one in `FalsePositives`.
 
-Run the tests with `python -m unittest discover -s tests -v`, and check the skill file with `python .github/scripts/validate_skill.py .` (CI runs both). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Run the tests with `python -m unittest discover -s tests -v`, and check the skill file with `python .github/scripts/validate_skill.py .` (CI runs both). Changes are listed in [CHANGELOG.md](CHANGELOG.md). Trigger evals for the skill description: [evals/README.md](evals/README.md). How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Limitations
 

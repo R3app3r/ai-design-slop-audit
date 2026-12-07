@@ -1,0 +1,20 @@
+{
+  "skill": "ai-design-slop-audit",
+  "_note": "Positive prompts must load the skill; negative ones must not. owner names what should handle a negative prompt instead. Run: python .github/scripts/trigger_eval.py",
+  "positive": [
+    {"prompt": "Audit this landing page for AI design slop."},
+    {"prompt": "Does our marketing site look AI-generated? Check the HTML and CSS in this repo."},
+    {"prompt": "Before we ship, review src/components for generic AI design patterns and tell me what to fix."},
+    {"prompt": "De-slop the hero section: it has a gradient, a pill above the headline and sparkle icons."},
+    {"prompt": "Set up a CI check that fails the build when the front-end picks up AI slop indicators."},
+    {"prompt": "Critique this UI codebase: why does every page feel like the same template?"},
+    {"prompt": "I generated this site with an AI builder. Scan it for the usual tells before launch."}
+  ],
+  "negative": [
+    {"prompt": "Build me a landing page for a bakery.", "owner": "none (a build task, not an audit)"},
+    {"prompt": "Fix the TypeScript error in Button.tsx.", "owner": "none"},
+    {"prompt": "Check this site for SEO problems: titles, meta descriptions, canonical tags.", "owner": "an SEO audit"},
+    {"prompt": "Make the hero gradient more vibrant and add a glow.", "owner": "none (a styling request)"},
+    {"prompt": "Write alt text for the images on the homepage.", "owner": "none"}
+  ]
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- Inline waivers take a reason and an expiry date: `slop-ignore SLOP-05 reason:"licensed brand font" expires:2027-06-01`. With a reason the finding stays in the report as waived; without one it is dropped as before and counted in the summary (`inline_waivers`, plus a note). After the date the finding is reported again with the date in its message. `slop-ignore-file` takes the same fields.
+- Baselines for projects that cannot fix everything at once: `--write-baseline FILE` records the current findings, `--baseline FILE` waives them so only new ones count. Findings match by rule, file, text and occurrence, so a moved line stays known; the summary reports matched and no-longer-found entries. The Action has a `baseline` input.
+- Every finding has a stable `fingerprint` (also used for SARIF `partialFingerprints`).
+- The English word lists of SLOP-12, 32 and 34 are one lexicon, and a project can extend it per language under `lexicon` in `.slop-audit.json` (`filler`, `stop_words`, `abbreviations`, `courtesy`). A language with its own filler list is judged in that language; Hungarian stop words are built in for the heading-overlap check. `--list-rules` marks the language-sensitive rules.
+- Trigger evals for the skill description (`evals/`, run with `.github/scripts/trigger_eval.py`; not part of CI because it calls the model), `CONTRIBUTING.md`, and issue templates for false positives and missed tells.
+
 ## 1.4.0
 
 - `--format sarif` (SARIF 2.1.0) for GitHub code scanning and other SARIF viewers: scored findings are errors (high-severity rules) or warnings, review findings are notes, waived findings are notes with an external suppression and the waiver reason. Paths are relative to the working directory; each result has a stable fingerprint, so moved lines stay the same alert.

@@ -31,7 +31,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -182,7 +182,7 @@ ANY_TAG = re.compile(r"<[A-Za-z/!][^>]*>")
 # --------------------------------------------------------------------------
 
 CONFIG_NAME = ".slop-audit.json"
-CONFIG_KEYS = {"lang", "brand", "ignore", "ignore_selectors", "levels"}
+CONFIG_KEYS = {"lang", "brand", "ignore", "ignore_selectors", "levels", "lexicon"}
 LEVEL_NAMES = ("off", "info", "warn", "error")
 DEFAULT_INFO = {"SLOP-08", "SLOP-09", "SLOP-18"}   # volume heuristics: one line each, never scored
 OPEN_TAG = re.compile(r"<([A-Za-z][\w-]*)\b([^>]*)>")
@@ -222,6 +222,51 @@ def norm_color(tok: str) -> str:
     return t[:7] if re.fullmatch(r"#[0-9a-f]{8}", t) else t
 
 
+# Word lists of the language-sensitive rules (SLOP-12, 32, 34), per language. Built-in "filler" entries are
+# regex fragments; a project adds plain phrases and words under "lexicon" in .slop-audit.json.
+# A language without "filler" is never judged by the filler check: no list, no finding.
+LEXICON_KEYS = ("filler", "stop_words", "abbreviations", "courtesy")
+LEXICON: Dict[str, Dict[str, List[str]]] = {
+    "en": {
+        "filler": [
+            r"in today'?s (?:fast-paced|digital|ever-changing)", r"seamless(?:ly)?", r"elevate your",
+            r"unlock the (?:power|potential)", r"game-?chang(?:er|ing)", r"cutting-edge", r"next-level", r"supercharge",
+            r"revolutioni[sz]e", r"leverage", r"empower(?:s|ing)?", r"delve", r"tapestry",
+            r"navigate the (?:complexities|landscape)", r"world-class", r"best-in-class", r"all-in-one",
+            r"effortless(?:ly)?",
+        ],
+        "stop_words": "the a an and or of to in for with on at by your our you we is are be it this that from as".split(),
+        "abbreviations": ["mr", "mrs", "ms", "dr", "st", "vs", "inc", "ltd", "no", "fig", "etc"],
+        "courtesy": ["thank you", "thanks again", "thanks everyone", "welcome back", "coming soon", "good luck",
+                     "see you", "well done", "all done", "no results"],
+    },
+    "hu": {
+        "stop_words": ("hogy vagy mint csak amely amelyek amit akik ahol amikor akkor ezért mert pedig illetve valamint "
+                       "minden nagyon lehet kell volt lesz között után előtt alatt felett által számára most még "
+                       "tehát azonban viszont").split(),
+    },
+}
+
+
+def merge_lexicon(extra: Optional[dict] = None) -> Dict[str, Dict[str, List[str]]]:
+    """Built-in lexicon plus a project's additions; added filler phrases are matched literally."""
+    out = {lang: {k: list(v) for k, v in sec.items()} for lang, sec in LEXICON.items()}
+    for lang, sec in (extra or {}).items():
+        dst = out.setdefault(lang.lower().split("-")[0], {})
+        for key, words in sec.items():
+            items = [re.escape(w.strip()) if key == "filler" else w.strip().lower() for w in words if w.strip()]
+            dst.setdefault(key, []).extend(items)
+    return out
+
+
+def lexicon_rx(cfg: "Config", lang: str, key: str) -> Optional["re.Pattern[str]"]:
+    ck = (lang, key)
+    if ck not in cfg.rx_cache:
+        frags = cfg.lexicon.get(lang, {}).get(key, [])
+        cfg.rx_cache[ck] = re.compile(r"(?<![\w-])(?:%s)(?![\w-])" % "|".join(frags), re.I) if frags else None
+    return cfg.rx_cache[ck]
+
+
 @dataclass
 class Waiver:
     rules: Optional[set]   # None = every rule
@@ -242,23 +287,55 @@ class Config:
     waivers: List[Waiver] = field(default_factory=list)
     levels: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    today: str = ""                      # YYYY-MM-DD for waiver expiry (tests set it)
+    lexicon: Dict[str, Dict[str, List[str]]] = field(default_factory=merge_lexicon)
+    rx_cache: dict = field(default_factory=dict, repr=False)
+
+
+def today_iso(today: str = "") -> str:
+    import datetime
+    return today or datetime.date.today().isoformat()
+
+
+INLINE_REASON = re.compile(r"""reason\s*[:=]\s*(?:"([^"]*)"|'([^']*)')""", re.I)
+INLINE_EXPIRES = re.compile(r"expires\s*[:=]\s*(\d{4}-\d{2}-\d{2})", re.I)
+
+
+def parse_inline(m: "re.Match[str]", line: str) -> Tuple[set, str, str]:
+    """IDs, reason and expiry date of a slop-ignore comment:
+    slop-ignore SLOP-03 reason:"judge quotations" expires:2027-01-01"""
+    ids = set(re.findall(r"SLOP-\d+", (m.group(1) or "").upper()))
+    rest = line[m.end():]
+    r = INLINE_REASON.search(rest)
+    e = INLINE_EXPIRES.search(rest)
+    return ids, ((r.group(1) or r.group(2) or "").strip() if r else ""), (e.group(1) if e else "")
 
 
 def parse_config(data: dict, path: str = "", today: str = "") -> Config:
     """Build a Config from the parsed JSON; raise ConfigError on anything it does not understand."""
-    import datetime
-    today = today or datetime.date.today().isoformat()
+    today = today_iso(today)
     if not isinstance(data, dict):
         raise ConfigError("the config must be a JSON object")
     unknown = sorted(k for k in data if k not in CONFIG_KEYS and not k.startswith("_"))
     if unknown:
         raise ConfigError("unknown config key(s): %s (known: %s)" % (", ".join(unknown), ", ".join(sorted(CONFIG_KEYS))))
-    cfg = Config(path=path)
+    cfg = Config(path=path, today=today)
     lang = data.get("lang", "")
     lang = lang[0] if isinstance(lang, list) and lang else lang
     if not isinstance(lang, str):
         raise ConfigError("lang must be a language code or a list of codes")
     cfg.lang = lang.lower()
+    lex = data.get("lexicon", {})
+    if not isinstance(lex, dict):
+        raise ConfigError("lexicon: an object per language code, for example {\"hu\": {\"filler\": [...]}}")
+    for code, sec in lex.items():
+        if not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*", str(code)) or not isinstance(sec, dict):
+            raise ConfigError("lexicon: %r is not a language code with an object of word lists" % code)
+        bad = sorted(set(sec) - set(LEXICON_KEYS))
+        if bad or not all(isinstance(v, list) and all(isinstance(w, str) for w in v) for v in sec.values()):
+            raise ConfigError("lexicon.%s: lists of strings under %s%s" % (
+                code, ", ".join(LEXICON_KEYS), " (unknown: %s)" % ", ".join(bad) if bad else ""))
+    cfg.lexicon = merge_lexicon(lex)
     brand = data.get("brand", {})
     if not isinstance(brand, dict) or set(brand) - {"allow_colors", "allow_fonts"}:
         raise ConfigError("brand takes allow_colors and allow_fonts")
@@ -313,12 +390,12 @@ def find_config(scan_path: str) -> str:
 def load_config(spec, scan_path: str, today: str = "") -> Config:
     """spec: None = look for .slop-audit.json, False = none, a path, or an already parsed dict."""
     if spec is False:
-        return Config()
+        return Config(today=today_iso(today))
     if isinstance(spec, dict):
         return parse_config(spec, "", today)
     path = spec or find_config(scan_path)
     if not path:
-        return Config()
+        return Config(today=today_iso(today))
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -353,6 +430,7 @@ class Finding:
     snippet: str
     tier: str = ""      # scored | review | info | waived (set after the scan)
     note: str = ""      # why a finding is waived
+    fingerprint: str = ""  # stable ID for baselines and SARIF (set after the scan)
 
 
 class Ctx:
@@ -373,11 +451,18 @@ class Ctx:
         self.rule_id = ""                # rule being run, for the skipped counter
         self.skipped: Dict[Tuple[str, str], int] = {}
         self.cfg = cfg or Config()
+        self.today = today_iso(self.cfg.today)
+        # inline waivers: dropped (no reason), waived (with a reason), expired (reported again)
+        self.inline: Dict[str, int] = {"no_reason": 0, "waived": 0, "expired": 0}
+        self.inline_expired: List[str] = []
         head = raw[:2000]
         m = re.search(r"slop-ignore-file(?:\s*[:=]?\s*((?:SLOP-\d+[,\s]*)+))?", head, re.I)
         self.file_ignore: Optional[set] = None
+        self.file_reason = self.file_expires = ""
         if m:
-            self.file_ignore = set(re.findall(r"SLOP-\d+", (m.group(1) or "").upper())) or {"*"}
+            line_end = head.find("\n", m.end())
+            ids, self.file_reason, self.file_expires = parse_inline(m, head[:line_end if line_end >= 0 else len(head)])
+            self.file_ignore = ids or {"*"}
 
     # -- positions -----------------------------------------------------
     def line_of(self, off: int) -> int:
@@ -392,26 +477,39 @@ class Ctx:
             text = ("..." if a else "") + text[a:a + 160] + "..."
         return text.strip()
 
-    def suppressed(self, rule: str, off: int) -> bool:
+    def inline_waiver(self, rule: str, off: int) -> Tuple[str, str, str]:
+        """(kind, reason, expires) of the slop-ignore comment covering this finding, kind '' when none.
+        kind 'file' or 'line'; a later expiry check decides whether it still applies."""
         if self.file_ignore and ("*" in self.file_ignore or rule in self.file_ignore):
-            return True
+            return "file", self.file_reason, self.file_expires
         ln = self.line_of(off) - 1
         for k in (ln, ln - 1):
             if 0 <= k < len(self.lines):
                 m = re.search(r"slop-ignore(?!-file)(?:\s*[:=]?\s*((?:SLOP-\d+[,\s]*)+))?", self.lines[k], re.I)
                 if m:
-                    ids = set(re.findall(r"SLOP-\d+", (m.group(1) or "").upper()))
+                    ids, reason, expires = parse_inline(m, self.lines[k])
                     if not ids or rule in ids:
-                        return True
-        return False
+                        return "line", reason, expires
+        return "", "", ""
 
     def emit(self, rule: str, off: int, conf: str, msg: str) -> None:
-        if self.suppressed(rule, off):
-            return
+        kind, reason, expires = self.inline_waiver(rule, off)
         f = Finding(rule, self.rel, self.line_of(off), conf, msg, self.snippet(off))
-        why = self.selector_waiver(rule, off)
-        if why:
-            f.tier, f.note = "waived", why
+        if kind and expires and expires < self.today:
+            # an expired waiver puts the finding back, with the date, so it is not missed
+            self.inline["expired"] += 1
+            f.message += " (slop-ignore expired %s)" % expires
+            self.inline_expired.append("%s:%d %s expired %s" % (self.rel, f.line, rule, expires))
+        elif kind and not reason:
+            self.inline["no_reason"] += 1   # legacy comment: dropped, but counted in the summary
+            return
+        elif kind:
+            self.inline["waived"] += 1
+            f.tier, f.note = "waived", "slop-ignore: %s%s" % (reason, " (until %s)" % expires if expires else "")
+        if not f.tier:
+            why = self.selector_waiver(rule, off)
+            if why:
+                f.tier, f.note = "waived", why
         self.findings.append(f)
 
     # -- config selectors (ignore_selectors and ignore entries with a selector) ----
@@ -647,6 +745,10 @@ class Ctx:
                 lang = m.group(1).lower()
         return lang or self.cfg.lang
 
+    def lang_code(self, off: int) -> str:
+        """Primary language subtag of the text at off; unmarked text counts as English."""
+        return (self.lang_at(off) or "en").split("-")[0]
+
     def is_english(self, off: int) -> bool:
         """The word lists are English: true for English or unmarked text."""
         lang = self.lang_at(off)
@@ -704,6 +806,7 @@ class Rule:
     pats: List[Pat] = field(default_factory=list)
     check: Optional[Callable[[Ctx, "Rule"], None]] = None
     heuristic: bool = False   # True when the signals are weak by nature (review by hand)
+    lang_sensitive: bool = False  # word lists: judged only on text in a language the lexicon covers
 
 
 def views_for(ctx: Ctx, scope: str) -> List[str]:
@@ -1024,15 +1127,36 @@ def check_diagrams(ctx: Ctx, rule: Rule) -> None:
         ctx.emit(rule.id, m.start(), "low", "diagram container (mermaid/flowchart/architecture/process diagram)")
 
 
-FILLER = re.compile(
-    r"\b(?:in today'?s (?:fast-paced|digital|ever-changing)|seamless(?:ly)?|elevate your|unlock the (?:power|potential)|"
-    r"game-?chang(?:er|ing)|cutting-edge|next-level|supercharge|revolutioni[sz]e|leverage|empower(?:s|ing)?|delve|tapestry|"
-    r"navigate the (?:complexities|landscape)|world-class|best-in-class|all-in-one|effortless(?:ly)?)\b", re.I)
-STOP = set("the a an and or of to in for with on at by your our you we is are be it this that from as".split())
 WORD_RX = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?")   # letters in any script, so accented words stay whole
 
 
+def check_filler(ctx: Ctx, rule: Rule) -> None:
+    """Filler phrases from the lexicon, each language's list only on text in that language
+    (English also on unmarked text); three or more in a file make a finding."""
+    hits: List[int] = []
+    for v in (ctx.view("text"), ctx.view("strings")):
+        if not v:
+            continue
+        for lang in sorted(ctx.cfg.lexicon):
+            rx = lexicon_rx(ctx.cfg, lang, "filler")
+            if rx is None:
+                continue
+            for m in rx.finditer(v):
+                off = m.start()
+                if ctx.in_quotation(off):
+                    ctx.skip("in a quotation")
+                elif ctx.lang_code(off) != lang:
+                    if lang == "en":
+                        ctx.skip("in another language")
+                else:
+                    hits.append(off)
+    if len(hits) >= 3:
+        for off in hits:
+            ctx.emit(rule.id, off, "low", "AI-style filler phrase (x%d in file)" % len(hits))
+
+
 def check_verbose(ctx: Ctx, rule: Rule) -> None:
+    check_filler(ctx, rule)
     if ctx.kind != "markup":
         return
     mk = ctx.view("markup")
@@ -1051,8 +1175,10 @@ def check_verbose(ctx: Ctx, rule: Rule) -> None:
             ctx.emit(rule.id, m.start(), "low", "very long paragraph (%d words); check for padding" % words)
     for m in re.finditer(r"<h([1-3])\b[^>]*>([\s\S]*?)</h\1>\s*<p\b[^>]*>([\s\S]*?)</p>", mk, re.I):
         # English drops its stop words; other languages keep words of 4+ letters, which removes most
-        # articles and conjunctions without a word list per language.
-        keep = (lambda w: w not in STOP) if ctx.is_english(m.start(3)) else (lambda w: len(w) >= 4)
+        # articles and conjunctions, minus the longer stop words their lexicon lists (if any).
+        lang = ctx.lang_code(m.start(3))
+        stop = set(ctx.cfg.lexicon.get(lang, {}).get("stop_words", []))
+        keep = (lambda w: w not in stop) if lang == "en" else (lambda w: len(w) >= 4 and w not in stop)
         h = {w for w in WORD_RX.findall(re.sub(r"<[^>]+>", " ", m.group(2)).lower()) if keep(w)}
         p = {w for w in WORD_RX.findall(re.sub(r"<[^>]+>", " ", m.group(3)).lower()) if keep(w)}
         if len(h) >= 3 and len(h & p) / float(len(h)) >= 0.75:
@@ -1364,27 +1490,26 @@ def check_icon_cards(ctx: Ctx, rule: Rule) -> None:
             ctx.emit(rule.id, m.start() if m else 0, "low", "data array of %d {icon, title, description} items: likely an icon-card row" % icons)
 
 
-ABBR = {"mr", "mrs", "ms", "dr", "st", "vs", "inc", "ltd", "no", "fig", "etc"}
-COURTESY = {"thank you", "thanks again", "thanks everyone", "welcome back", "coming soon", "good luck", "see you",
-            "well done", "all done", "no results"}
 # Items in a list, cells, terms and footers are labels, not body copy.
 LABEL_TAGS = ("li", "dd", "dt", "td", "th", "footer", "figcaption")
 
 
 def check_two_word(ctx: Ctx, rule: Rule) -> None:
     hits: List[Tuple[int, str]] = []
+    en = ctx.cfg.lexicon.get("en", {})
+    abbr, courtesy = set(en.get("abbreviations", [])), set(en.get("courtesy", []))
     for m in re.finditer(r">([^<>{}]+)<", ctx.view("markup")):
         text = m.group(1)
         for s in re.split(r"(?<=[.!?])\s+", text.strip()):
             words = s.rstrip(".!?").split()
             if not (len(words) == 2 and s[-1] in ".!" and words[0][:1].isupper()
                     and all(re.fullmatch(r"[A-Za-z][A-Za-z'\u2019-]*", w) for w in words)
-                    and words[0].lower() not in ABBR):
+                    and words[0].lower() not in abbr):
                 continue
             off = m.start(1) + max(0, text.find(s))
             if len(words[1]) == 1 and words[1].isupper():
                 ctx.skip("name with an initial")
-            elif " ".join(words).lower() in COURTESY:
+            elif " ".join(words).lower() in courtesy:
                 ctx.skip("courtesy phrase")
             elif ctx.inside(off, LABEL_TAGS):
                 ctx.skip("in a list item, table cell or footer")
@@ -1691,8 +1816,7 @@ RULES: List[Rule] = [
     Rule("SLOP-12", "Verbose, redundant text", "Copy", "low",
          "Do not restate the heading in the paragraph or stack kicker, heading, tagline and body that say the same thing.",
          "One heading, one sentence; move long help or FAQ to its own page.",
-         [P("copy", FILLER, "low", "AI-style filler phrase", min_count=3, flt=flt_copy_en)],
-         check_verbose, heuristic=True),
+         [], check_verbose, heuristic=True, lang_sensitive=True),
     Rule("SLOP-27", "The word \"quiet\"", "Copy", "medium",
          "Do not use \"quiet\" (or vibe synonyms) in UI copy.",
          "Describe the product concretely; if you mean less visual noise, fix the design.",
@@ -1703,7 +1827,8 @@ RULES: List[Rule] = [
          "Do not use \"real\", \"really\" or \"truly\" as intensifiers or authenticity signals.",
          "Delete the intensifier or name the specific fact.",
          [P("copy", r"\breal(?:ly)?\b", "medium", "the word 'real'/'really'", flt=flt_real),
-          P("copy", r"\b(?:truly|genuine(?:ly)?|authentic(?:ally)?)\b", "low", "authenticity filler (truly/genuine/authentic)", flt=flt_copy_en)]),
+          P("copy", r"\b(?:truly|genuine(?:ly)?|authentic(?:ally)?)\b", "low", "authenticity filler (truly/genuine/authentic)", flt=flt_copy_en)],
+         lang_sensitive=True),
     Rule("SLOP-33", "Made-up stats", "Copy", "medium",
          "Do not publish impressive numbers that are unsourced, rounded for effect or invented.",
          "Use only figures you can source; put the source and as-of date next to the number, or omit it.",
@@ -1717,7 +1842,7 @@ RULES: List[Rule] = [
     Rule("SLOP-34", "Two-word sentences", "Copy", "low",
          "Do not write punchy two-word sentence fragments as body copy.",
          "Write a complete sentence, or drop the line and let the heading stand.",
-         [], check_two_word),
+         [], check_two_word, lang_sensitive=True),
 ]
 
 RULES_BY_ID = {r.id: r for r in RULES}
@@ -1793,6 +1918,35 @@ def dedupe(findings: List[Finding]) -> List[Finding]:
     return sorted(best.values(), key=lambda f: (f.rule, f.file, f.line))
 
 
+def set_fingerprints(findings: List[Finding]) -> None:
+    """A stable ID per finding: rule, file, the snippet's text and its occurrence number in that file.
+    Line numbers are left out, so an edit above a finding does not make it new."""
+    seen: Dict[str, int] = {}
+    for f in findings:
+        key = "%s|%s|%s" % (f.rule, f.file, " ".join(f.snippet.split()))
+        seen[key] = seen.get(key, 0) + 1
+        f.fingerprint = hashlib.sha1(("%s|%d" % (key, seen[key])).encode("utf-8")).hexdigest()
+
+
+def load_baseline(path: str) -> set:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ConfigError("cannot read baseline %s: %s" % (path, exc))
+    fps = data.get("fingerprints") if isinstance(data, dict) else None
+    if data.get("baseline") != 1 or not isinstance(fps, list) or not all(isinstance(x, str) for x in fps):
+        raise ConfigError("%s is not a slop-audit baseline (write one with --write-baseline)" % path)
+    return set(fps)
+
+
+def baseline_doc(res: dict) -> dict:
+    """Every finding except info counts, so a legacy project fails only on what is added later."""
+    return {"baseline": 1, "tool": "ai-design-slop-audit", "version": res["version"], "path": res["path"],
+            "created": today_iso(), "findings": sum(1 for f in res["findings"] if f["tier"] != "info"),
+            "fingerprints": sorted({f["fingerprint"] for f in res["findings"] if f["tier"] != "info"})}
+
+
 def classify(findings: List[Finding], cfg: Config) -> None:
     """Give every finding its tier: waived (config), info (volume heuristics), review (heuristic or
     low confidence) or scored (everything the score and verdict rest on)."""
@@ -1830,11 +1984,12 @@ def group_findings(findings: List[Finding]) -> List[dict]:
 
 
 def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "low", min_confidence: str = "low",
-          config=None, today: str = "") -> dict:
+          config=None, today: str = "", baseline: Optional[set] = None) -> dict:
     """Scan path and return a result dict (the same data the JSON report holds).
 
     config: None looks for .slop-audit.json from path upwards, False uses none, a str is a config file,
-    a dict is an already parsed config. Raises ConfigError for a config it cannot use."""
+    a dict is an already parsed config. Raises ConfigError for a config it cannot use.
+    baseline: fingerprints of known findings (load_baseline); those are waived, new ones are not."""
     cfg = load_config(config, path, today)
     ignore = ignore or []
     rule_ignore = {x.upper() for x in ignore if re.fullmatch(r"(?i)slop-\d+", x)}
@@ -1844,6 +1999,8 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
     findings: List[Finding] = []
     by_kind: Dict[str, int] = {}
     skipped: Dict[str, Dict[str, int]] = {}   # rule -> reason -> matches a context filter dropped
+    inline: Dict[str, int] = {"no_reason": 0, "waived": 0, "expired": 0}
+    inline_expired: List[str] = []
     scanned = 0
     targets = list(iter_files(path, globs))
     # First pass: grid classes from every stylesheet and <style> block, so a card row styled
@@ -1873,8 +2030,28 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
         for (rid, why), n in ctx.skipped.items():
             skipped.setdefault(rid, {})
             skipped[rid][why] = skipped[rid].get(why, 0) + n
+        for k, n in ctx.inline.items():
+            inline[k] += n
+        inline_expired.extend(ctx.inline_expired)
     findings = [f for f in dedupe(findings) if LEVELS[f.confidence] >= LEVELS[min_confidence]]
     classify(findings, cfg)
+    set_fingerprints(findings)
+    notes = list(cfg.notes)
+    notes += ["slop-ignore expired, finding reported again: %s" % x for x in inline_expired]
+    if inline["no_reason"]:
+        notes.append("%d match(es) dropped by slop-ignore comments without a reason; add reason:\"...\" so they "
+                     "show as waived" % inline["no_reason"])
+    base_info = None
+    if baseline is not None:
+        matched = 0
+        for f in findings:
+            if f.tier in ("scored", "review") and f.fingerprint in baseline:
+                f.tier, f.note = "waived", "baseline"
+                matched += 1
+        stale = len(baseline - {f.fingerprint for f in findings})
+        base_info = {"known": len(baseline), "matched": matched, "no_longer_found": stale}
+        notes.append("baseline: %d known finding(s) waived%s" % (
+            matched, ", %d baseline entr(ies) no longer found (fixed or moved)" % stale if stale else ""))
     groups = group_findings(findings)
 
     indicators = []
@@ -1917,7 +2094,9 @@ def audit(path: str, ignore: Optional[List[str]] = None, min_severity: str = "lo
             "unique_findings": sum(1 for g in groups if g["tier"] != "waived"),
             "by_tier": {t: sum(i["tiers"][t] for i in indicators) for t in ("scored", "review", "info", "waived")},
             "skipped": {k: dict(sorted(v.items())) for k, v in sorted(skipped.items())},
-            "notes": cfg.notes,
+            "inline_waivers": inline,
+            "baseline": base_info,
+            "notes": notes,
         },
         "indicators": indicators,
         "groups": groups,
@@ -2062,7 +2241,8 @@ def render_sarif(res: dict) -> str:
     rules, index = [], {}
     for r in RULES:
         index[r.id] = len(rules)
-        tags = ["design", "ai-slop", r.group] + (["heuristic"] if r.heuristic else [])
+        tags = (["design", "ai-slop", r.group] + (["heuristic"] if r.heuristic else [])
+                + (["language-sensitive"] if r.lang_sensitive else []))
         rules.append({
             "id": r.id,
             "name": re.sub(r"[^A-Za-z0-9]+", " ", r.name).title().replace(" ", ""),
@@ -2074,7 +2254,6 @@ def render_sarif(res: dict) -> str:
             "properties": {"tags": tags, "severity": r.severity},
         })
     results: List[dict] = []
-    seen: Dict[str, int] = {}
     for f in res["findings"]:
         if f["tier"] == "info":
             continue
@@ -2083,12 +2262,8 @@ def render_sarif(res: dict) -> str:
             level = "error" if rule.severity == "high" else "warning"
         else:
             level = "note"
-        snippet = " ".join(f["snippet"].split())
         uri = _sarif_uri(res["path"], f["file"])
-        # line numbers move with every edit above; the snippet and its occurrence count do not
-        key = "%s|%s|%s" % (f["rule"], uri, snippet)
-        seen[key] = seen.get(key, 0) + 1
-        fp = hashlib.sha1(("%s|%d" % (key, seen[key])).encode("utf-8")).hexdigest()
+        fp = f["fingerprint"]
         item = {
             "ruleId": f["rule"],
             "ruleIndex": index[f["rule"]],
@@ -2125,7 +2300,11 @@ def render_sarif(res: dict) -> str:
 def list_rules() -> str:
     rows = ["%-8s %-8s %-26s %s" % ("ID", "SEVERITY", "GROUP", "NAME")]
     for r in RULES:
-        rows.append("%-8s %-8s %-26s %s%s" % (r.id, r.severity, r.group, r.name, " (heuristic)" if r.heuristic else ""))
+        tags = [t for t, on in (("heuristic", r.heuristic), ("language-sensitive", r.lang_sensitive)) if on]
+        rows.append("%-8s %-8s %-26s %s%s" % (r.id, r.severity, r.group, r.name, " (%s)" % ", ".join(tags) if tags else ""))
+    rows.append("")
+    rows.append("language-sensitive: the word lists are English; text in another language is skipped unless "
+                "\"lexicon\" in %s gives that language its own list." % CONFIG_NAME)
     return "\n".join(rows) + "\n"
 
 
@@ -2158,6 +2337,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "0 = never fail; default)")
     ap.add_argument("--config", metavar="FILE", help="project config (default: %s in the scanned folder or a parent)" % CONFIG_NAME)
     ap.add_argument("--no-config", action="store_true", help="ignore any %s" % CONFIG_NAME)
+    ap.add_argument("--baseline", metavar="FILE",
+                    help="waive the findings recorded in this baseline; only new findings count")
+    ap.add_argument("--write-baseline", metavar="FILE",
+                    help="record every current finding (except info counts) in FILE, then exit 0")
     ap.add_argument("--max-per-rule", type=int, default=8, help="max findings listed per indicator in the md report (default: 8)")
     ap.add_argument("--list-rules", action="store_true", help="print the rule table and exit")
     ap.add_argument("--version", action="version", version="slop_audit.py %s" % __version__)
@@ -2174,9 +2357,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.config and not os.path.isfile(args.config):
         sys.stderr.write("error: config not found: %s\n" % args.config)
         return 2
+    if args.baseline and args.write_baseline:
+        ap.error("use --baseline or --write-baseline, not both")
+    try:
+        known = load_baseline(args.baseline) if args.baseline else None
+    except ConfigError as exc:
+        sys.stderr.write("error: %s\n" % exc)
+        return 2
     try:
         res = audit(args.path, ignore, args.min_severity, args.min_confidence,
-                    config=False if args.no_config else (args.config or None))
+                    config=False if args.no_config else (args.config or None), baseline=known)
     except ConfigError as exc:
         sys.stderr.write("error: %s: %s\n" % (CONFIG_NAME, exc))
         return 2
@@ -2191,6 +2381,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             fh.write(text)
     else:
         sys.stdout.write(text)
+    if args.write_baseline:
+        doc = baseline_doc(res)
+        with open(args.write_baseline, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc, indent=2) + "\n")
+        sys.stderr.write("slop-audit: baseline with %d finding(s) written to %s\n" % (len(doc["fingerprints"]), args.write_baseline))
+        return 0
     s = res["summary"]
     if s["error_rules"]:
         sys.stderr.write("slop-audit: rules set to error have findings: %s\n" % ", ".join(s["error_rules"]))
