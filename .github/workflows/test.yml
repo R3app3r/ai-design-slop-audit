@@ -7,16 +7,26 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: Validate SKILL.md
         run: python .github/scripts/validate_skill.py .
+      - name: Check that every version agrees
+        run: python .github/scripts/check_versions.py
+      - name: Validate the plugin and marketplace manifests
+        run: npx --yes @anthropic-ai/claude-code@2.1.337 plugin validate . --strict
 
   unittest:
     runs-on: ${{ matrix.os }}
@@ -35,11 +45,44 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run tests
         run: python -m unittest discover -s tests -v
       - name: Smoke-run the audit on the fixtures
         run: python scripts/slop_audit.py tests/fixtures/sloppy --fail-on 1 || test $? -eq 1
+
+  action:
+    # the composite action in action.yml, run the way another repository would use it
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Clean fixture passes
+        uses: ./
+        with:
+          path: tests/fixtures/clean
+          fail-on: "1"
+          output: clean-report.md
+      - name: Sloppy fixture fails
+        id: sloppy
+        uses: ./
+        continue-on-error: true
+        with:
+          path: tests/fixtures/sloppy
+          fail-on: "1"
+          format: sarif
+          output: sloppy.sarif
+      - name: Check the outcome and the SARIF file
+        env:
+          OUTCOME: ${{ steps.sloppy.outcome }}
+          CODE: ${{ steps.sloppy.outputs.exit-code }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$CODE" = 1
+          python -c "import json; r = json.load(open('sloppy.sarif'))['runs'][0]; assert r['results'], 'no results'; print(len(r['results']), 'SARIF results')"

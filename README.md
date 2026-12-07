@@ -78,6 +78,17 @@ git clone https://github.com/R3app3r/ai-design-slop-audit <agent-skills-dir>/ai-
 
 Then ask the agent to "audit this project for AI design slop". `SKILL.md` tells it when to run the script, how to read the report, how to triage false positives and how to fix findings.
 
+### As a Claude Code plugin
+
+The repository is also a plugin marketplace with one plugin:
+
+```bash
+claude plugin marketplace add R3app3r/ai-design-slop-audit
+claude plugin install ai-design-slop-audit@ai-design-slop-audit
+```
+
+Inside Claude Code the same is `/plugin marketplace add R3app3r/ai-design-slop-audit`, then `/plugin install ai-design-slop-audit@ai-design-slop-audit`. Updates follow the version in `.claude-plugin/plugin.json`.
+
 ### As a plain CLI
 
 ```bash
@@ -85,13 +96,19 @@ git clone https://github.com/R3app3r/ai-design-slop-audit
 python ai-design-slop-audit/scripts/slop_audit.py path/to/project
 ```
 
-No packages to install.
+No packages to install. To get a `slop-audit` command instead, install it with pip from a release tag:
+
+```bash
+pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.4.0"
+slop-audit path/to/project
+```
 
 ## Usage
 
 ```bash
 python scripts/slop_audit.py .                         # Markdown report to stdout
 python scripts/slop_audit.py src --format json         # machine-readable, all findings
+python scripts/slop_audit.py src --format sarif -o slop.sarif  # for GitHub code scanning
 python scripts/slop_audit.py . -o slop-report.md       # write to a file
 python scripts/slop_audit.py . --min-severity medium   # skip low-severity rules
 python scripts/slop_audit.py . --min-confidence medium # hide weak signals
@@ -104,7 +121,7 @@ python scripts/slop_audit.py --list-rules
 | Option | Meaning |
 | --- | --- |
 | `<path>` | Project directory or a single file |
-| `--format md\|json` | Report format (default `md`) |
+| `--format md\|json\|sarif` | Report format (default `md`). SARIF 2.1.0: scored findings are errors (high-severity rules) or warnings, review findings are notes, waived findings are suppressed notes; info counts are left out |
 | `-o, --output FILE` | Write the report to a file |
 | `--min-severity low\|medium\|high` | Only run rules at or above this severity |
 | `--min-confidence low\|medium\|high` | Only report findings at or above this confidence |
@@ -190,25 +207,28 @@ MEDIUM | 2 finding(s), 2 unique | top confidence: high
 
 The clean fixture (`tests/fixtures/clean`) is `CLEAN`. The false-positive fixture (`tests/fixtures/false-positives`: quotations, scoring rules, names with initials, Hungarian notes, a loader, an underline gradient, a centred toggle) trips only SLOP-25, because its cream background is a brand choice; with `"brand": {"allow_colors": ["#f2ebd9", "#e8dfc6"]}` in the config it is `CLEAN` too.
 
-## CI example
+## CI
 
-GitHub Actions, failing the build when 6 or more indicators have scored findings at medium confidence or better:
+### GitHub Action
+
+The repository is a composite action. This fails the build when 6 or more indicators have scored findings at medium confidence or better, and puts the top of the report in the job summary:
 
 ```yaml
 name: design-slop
 on: [pull_request]
+permissions:
+  contents: read
 jobs:
   slop-audit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: R3app3r/ai-design-slop-audit@v1.4.0 # or pin the commit SHA of the tag
         with:
-          python-version: "3.12"
-      - name: Audit front-end source
-        run: |
-          python tools/ai-design-slop-audit/scripts/slop_audit.py src \
-            --min-confidence medium --fail-on 6 -o slop-report.md
+          path: src
+          min-confidence: medium
+          fail-on: "6"
+          output: slop-report.md
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
@@ -216,6 +236,60 @@ jobs:
           name: slop-report
           path: slop-report.md
 ```
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `path` | `.` | Folder or file to scan |
+| `fail-on` | `1` | Fail when at least this many indicators have scored findings (`0` never fails) |
+| `min-confidence` / `min-severity` | `low` | Same as the CLI options |
+| `config` | (auto) | Path to a `.slop-audit.json` |
+| `ignore` | (none) | Comma-separated rule IDs or path globs |
+| `format` | `md` | `md`, `json` or `sarif` |
+| `output` | `slop-report.md` | Report file |
+| `python-version` | `3.12` | Python to set up; empty uses the runner's |
+
+Outputs: `report` (the file) and `exit-code` (`0`, `1` or `2`).
+
+### Code scanning (SARIF)
+
+Findings show up as annotations on the pull request and under Security > Code scanning. Uploading needs `security-events: write`, and on private repositories GitHub Advanced Security.
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  - uses: actions/checkout@v4
+  - uses: R3app3r/ai-design-slop-audit@v1.4.0
+    continue-on-error: true
+    with:
+      format: sarif
+      output: slop.sarif
+  - uses: github/codeql-action/upload-sarif@v3
+    if: always()
+    with:
+      sarif_file: slop.sarif
+      category: design-slop
+```
+
+### pre-commit
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/R3app3r/ai-design-slop-audit
+    rev: v1.4.0
+    hooks:
+      - id: slop-audit
+        # default args: [".", "--fail-on", "1", "--min-confidence", "medium"]
+        args: ["src", "--fail-on", "3", "--min-confidence", "medium"]
+```
+
+The hook runs when a staged file is HTML, CSS, SCSS, Sass, Less, JS, TS, JSX, TSX, Vue, Svelte or PHP, and scans the whole path rather than only the staged files, because some indicators (cards, palette size) need the full picture.
+
+### Releases
+
+Versions follow `CHANGELOG.md`. A tag `vX.Y.Z` publishes a GitHub release with that version's changelog section, after CI checks that the tag, `SKILL.md`, the script and the plugin manifests all carry the same version.
 
 ## Adding or tuning rules
 

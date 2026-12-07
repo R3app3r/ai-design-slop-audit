@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """AI design slop audit: scan a codebase's HTML/CSS/templates for the 35
-SLOP-01..SLOP-35 indicators and print a Markdown or JSON report.
+SLOP-01..SLOP-35 indicators and print a Markdown, JSON or SARIF report.
 
 Usage:
-    python scripts/slop_audit.py <path> [--format md|json] [--min-severity low|medium|high]
+    python scripts/slop_audit.py <path> [--format md|json|sarif] [--min-severity low|medium|high]
                                  [--min-confidence low|medium|high] [--ignore X ...]
                                  [--fail-on N] [-o FILE]
 
@@ -22,6 +22,7 @@ import argparse
 import bisect
 import colorsys
 import fnmatch
+import hashlib
 import html
 import json
 import os
@@ -30,7 +31,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -2037,6 +2038,90 @@ def render_json(res: dict) -> str:
     return json.dumps(res, indent=2, ensure_ascii=False) + "\n"
 
 
+SARIF_RULE_LEVEL = {"high": "error", "medium": "warning", "low": "note"}
+
+
+def _sarif_uri(scan_path: str, rel: str) -> str:
+    """Finding paths are relative to the scanned folder; SARIF wants them relative to the
+    working directory (the repository root in CI), so code scanning can place them."""
+    base = scan_path if os.path.isdir(scan_path) else os.path.dirname(scan_path)
+    full = os.path.abspath(os.path.join(base, rel))
+    try:
+        out = os.path.relpath(full)
+    except ValueError:  # another drive on Windows
+        out = full
+    if out.startswith(".."):
+        out = full
+    return out.replace(os.sep, "/")
+
+
+def render_sarif(res: dict) -> str:
+    """SARIF 2.1.0 for GitHub code scanning and other SARIF viewers. Scored findings are errors
+    (high-severity rules) or warnings, review findings are notes, waived findings are notes with
+    an external suppression; info counts are left out (they are volume counts, not places to fix)."""
+    rules, index = [], {}
+    for r in RULES:
+        index[r.id] = len(rules)
+        tags = ["design", "ai-slop", r.group] + (["heuristic"] if r.heuristic else [])
+        rules.append({
+            "id": r.id,
+            "name": re.sub(r"[^A-Za-z0-9]+", " ", r.name).title().replace(" ", ""),
+            "shortDescription": {"text": r.name},
+            "fullDescription": {"text": r.avoid},
+            "help": {"text": "Do instead: " + r.instead, "markdown": "**Avoid:** %s\n\n**Do instead:** %s" % (r.avoid, r.instead)},
+            "helpUri": "https://github.com/R3app3r/ai-design-slop-audit/blob/main/references/slop-indicators.md",
+            "defaultConfiguration": {"level": SARIF_RULE_LEVEL[r.severity]},
+            "properties": {"tags": tags, "severity": r.severity},
+        })
+    results: List[dict] = []
+    seen: Dict[str, int] = {}
+    for f in res["findings"]:
+        if f["tier"] == "info":
+            continue
+        rule = RULES_BY_ID[f["rule"]]
+        if f["tier"] == "scored":
+            level = "error" if rule.severity == "high" else "warning"
+        else:
+            level = "note"
+        snippet = " ".join(f["snippet"].split())
+        uri = _sarif_uri(res["path"], f["file"])
+        # line numbers move with every edit above; the snippet and its occurrence count do not
+        key = "%s|%s|%s" % (f["rule"], uri, snippet)
+        seen[key] = seen.get(key, 0) + 1
+        fp = hashlib.sha1(("%s|%d" % (key, seen[key])).encode("utf-8")).hexdigest()
+        item = {
+            "ruleId": f["rule"],
+            "ruleIndex": index[f["rule"]],
+            "level": level,
+            "message": {"text": "%s: %s" % (rule.name, f["message"])},
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": uri},
+                "region": {"startLine": max(1, int(f["line"])), "snippet": {"text": f["snippet"]}},
+            }}],
+            "partialFingerprints": {"slopAudit/v1": fp},
+            "properties": {"confidence": f["confidence"], "tier": f["tier"]},
+        }
+        if f["tier"] == "waived":
+            item["suppressions"] = [{"kind": "external", "justification": f["note"] or "waived in %s" % CONFIG_NAME}]
+        results.append(item)
+    doc = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "ai-design-slop-audit",
+                "version": __version__,
+                "semanticVersion": __version__,
+                "informationUri": "https://github.com/R3app3r/ai-design-slop-audit",
+                "rules": rules,
+            }},
+            "results": results,
+            "properties": {"verdict": res["summary"]["verdict"], "score": res["summary"]["score"]},
+        }],
+    }
+    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+
+
 def list_rules() -> str:
     rows = ["%-8s %-8s %-26s %s" % ("ID", "SEVERITY", "GROUP", "NAME")]
     for r in RULES:
@@ -2050,14 +2135,17 @@ def list_rules() -> str:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    # Piped output on Windows defaults to cp1252, which cannot encode characters like "→".
-    if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+    # Piped or NUL-redirected output on Windows defaults to cp1252, which cannot encode characters
+    # like "→" (NUL even reports itself as a TTY); a real console is already UTF-8.
+    enc = (getattr(sys.stdout, "encoding", "") or "").lower().replace("-", "").replace("_", "")
+    if enc != "utf8" and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(
         prog="slop_audit.py",
         description="Audit HTML/CSS/templates for the 35 AI design slop indicators (SLOP-01..SLOP-35).")
     ap.add_argument("path", nargs="?", help="project directory or single file to scan")
-    ap.add_argument("--format", choices=("md", "json"), default="md", help="report format (default: md)")
+    ap.add_argument("--format", choices=("md", "json", "sarif"), default="md",
+                    help="report format: md, json, or sarif for code scanning (default: md)")
     ap.add_argument("-o", "--output", help="write the report to this file instead of stdout")
     ap.add_argument("--min-severity", choices=("low", "medium", "high"), default="low",
                     help="only run rules at or above this severity (default: low = all)")
@@ -2092,7 +2180,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     except ConfigError as exc:
         sys.stderr.write("error: %s: %s\n" % (CONFIG_NAME, exc))
         return 2
-    text = render_json(res) if args.format == "json" else render_md(res, args.max_per_rule)
+    if args.format == "json":
+        text = render_json(res)
+    elif args.format == "sarif":
+        text = render_sarif(res)
+    else:
+        text = render_md(res, args.max_per_rule)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(text)

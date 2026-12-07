@@ -2,7 +2,7 @@
 
 - Path: `tests/fixtures/sloppy`
 - Files scanned: 4 (.css 1, .html 1, .js 1, .jsx 1)
-- Indicators checked: 35 | Tool: slop_audit.py v1.3.0
+- Indicators checked: 35 | Tool: slop_audit.py v1.4.0
 - Config: none
 - Filters: min-severity=low, min-confidence=low
 

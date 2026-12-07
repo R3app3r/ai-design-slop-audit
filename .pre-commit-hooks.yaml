@@ -1,0 +1,8 @@
+- id: slop-audit
+  name: AI design slop audit
+  description: Fail the commit when front-end files trip an AI design slop indicator with a scored finding.
+  entry: slop-audit
+  language: python
+  pass_filenames: false
+  args: [".", "--fail-on", "1", "--min-confidence", "medium"]
+  types_or: [html, css, scss, sass, less, jsx, tsx, vue, svelte, php, javascript, ts]

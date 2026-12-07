@@ -1,0 +1,19 @@
+{
+  "name": "ai-design-slop-audit",
+  "owner": {
+    "name": "Marton Rozsas",
+    "url": "https://github.com/R3app3r"
+  },
+  "metadata": {
+    "description": "AI design slop audit as a Claude Code plugin: one skill and a zero-dependency audit script.",
+    "version": "1.4.0"
+  },
+  "plugins": [
+    {
+      "name": "ai-design-slop-audit",
+      "source": "./",
+      "description": "Audit front-end source for 35 recurring AI design slop indicators and propose fixes.",
+      "category": "development"
+    }
+  ]
+}

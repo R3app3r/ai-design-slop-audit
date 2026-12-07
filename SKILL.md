@@ -5,7 +5,7 @@ description: >-
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.3"
+  version: "1.4.0"
 ---
 
 # AI design slop audit
@@ -23,7 +23,7 @@ Do not run it on build output (`dist/`, `.next/`); audit the source. It never re
 ## Run
 
 ```bash
-python scripts/slop_audit.py <path> [--format md|json] [--min-severity low|medium|high] \
+python scripts/slop_audit.py <path> [--format md|json|sarif] [--min-severity low|medium|high] \
     [--min-confidence low|medium|high] [--ignore SLOP-12 --ignore "legacy/**"] [--fail-on N] [-o report.md]
 ```
 
@@ -31,7 +31,7 @@ python scripts/slop_audit.py <path> [--format md|json] [--min-severity low|mediu
 - Skips `node_modules`, `.git`, `dist`, `build`, `.next`, `vendor`, hidden dirs and minified files.
 - `--fail-on N` exits 1 when at least N indicators have scored findings (default 0 = never fail). Exit 2 = bad path or config.
 - A `.slop-audit.json` in the scanned folder or a parent is read automatically (`--config FILE`, `--no-config`). See `examples/slop-audit.example.json`.
-- `--list-rules` prints the rule table. Use `--format json` when you need every finding.
+- `--list-rules` prints the rule table. Use `--format json` when you need every finding, `--format sarif` for GitHub code scanning.
 
 ## Read the report
 

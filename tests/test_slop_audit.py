@@ -365,6 +365,88 @@ class TiersAndGrouping(unittest.TestCase):
             self.assertEqual(run_cli(d).returncode, 1)
 
 
+class Sarif(unittest.TestCase):
+    def sarif(self, path, *args):
+        out = run_cli(path, "--format", "sarif", *args)
+        return out.returncode, json.loads(out.stdout)
+
+    def test_structure_and_levels(self):
+        code, doc = self.sarif(os.path.join(FIX, "sloppy"))
+        self.assertEqual((code, doc["version"]), (0, "2.1.0"))
+        run = doc["runs"][0]
+        rules = run["tool"]["driver"]["rules"]
+        self.assertEqual([r["id"] for r in rules], [r.id for r in slop.RULES])
+        self.assertEqual(run["tool"]["driver"]["version"], slop.__version__)
+        res = slop.audit(os.path.join(FIX, "sloppy"))
+        live = [f for f in res["findings"] if f["tier"] != "info"]
+        self.assertEqual(len(run["results"]), len(live))
+        for r in run["results"]:
+            self.assertEqual(rules[r["ruleIndex"]]["id"], r["ruleId"])
+            tier = r["properties"]["tier"]
+            sev = slop.RULES_BY_ID[r["ruleId"]].severity
+            want = ("error" if sev == "high" else "warning") if tier == "scored" else "note"
+            self.assertEqual(r["level"], want)
+            loc = r["locations"][0]["physicalLocation"]
+            self.assertGreaterEqual(loc["region"]["startLine"], 1)
+            self.assertFalse(os.path.isabs(loc["artifactLocation"]["uri"]))
+            self.assertNotIn("\\", loc["artifactLocation"]["uri"])
+        self.assertEqual(len({r["partialFingerprints"]["slopAudit/v1"] for r in run["results"]}), len(run["results"]))
+
+    def test_uri_is_relative_to_the_working_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "site", "css"))
+            write(os.path.join(d, "site", "css", "a.css"), ".x { background: linear-gradient(90deg, #7c3aed, #ec4899); }\n")
+            res = slop.audit(os.path.join(d, "site"), config=False)
+            cwd = os.getcwd()
+            try:
+                os.chdir(d)
+                doc = json.loads(slop.render_sarif(res))
+            finally:
+                os.chdir(cwd)
+            uris = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in doc["runs"][0]["results"]}
+            self.assertEqual(uris, {"site/css/a.css"})
+
+    def test_waived_is_a_suppressed_note(self):
+        fp = os.path.join(FIX, "false-positives")
+        res = slop.audit(fp, config={"brand": {"allow_colors": ["#F2EBD9", "#e8dfc6"]}})
+        results = json.loads(slop.render_sarif(res))["runs"][0]["results"]
+        waived = [r for r in results if r["properties"]["tier"] == "waived"]
+        self.assertEqual(len(waived), 1)
+        self.assertEqual(waived[0]["level"], "note")
+        self.assertEqual(waived[0]["suppressions"][0]["kind"], "external")
+        self.assertIn("brand colour", waived[0]["suppressions"][0]["justification"])
+
+    def test_clean_has_no_results_and_fail_on_still_applies(self):
+        self.assertEqual(self.sarif(os.path.join(FIX, "clean"), "--fail-on", "1"), (0, self.sarif(os.path.join(FIX, "clean"))[1]))
+        self.assertEqual(self.sarif(os.path.join(FIX, "clean"))[1]["runs"][0]["results"], [])
+        self.assertEqual(self.sarif(os.path.join(FIX, "sloppy"), "--fail-on", "1")[0], 1)
+
+
+class Packaging(unittest.TestCase):
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_action_passes_every_input_through_env(self):
+        action = self.read("action.yml")
+        inputs = __import__("re").findall(r"(?m)^  ([a-z-]+):\n    description:", action.split("\noutputs:")[0])
+        self.assertIn("fail-on", inputs)
+        run_block = action.split("    run: |", 1)[1]
+        self.assertNotIn("${{", run_block, "inputs must reach the shell through env, never inline")
+        for name in inputs:
+            if name != "python-version":
+                self.assertIn("${{ inputs.%s }}" % name, action, name)
+        self.assertIn("scripts/slop_audit.py", action)
+
+    def test_pre_commit_entry_is_the_console_script(self):
+        self.assertIn("entry: slop-audit", self.read(".pre-commit-hooks.yaml"))
+        self.assertIn('slop-audit = "slop_audit:main"', self.read("pyproject.toml"))
+
+    def test_plugin_manifest_version(self):
+        plugin = json.loads(self.read(".claude-plugin", "plugin.json"))
+        self.assertEqual(plugin["version"], slop.__version__)
+
+
 class DocsInSync(unittest.TestCase):
     def test_rule_count_matches_the_docs(self):
         n = len(slop.RULES)

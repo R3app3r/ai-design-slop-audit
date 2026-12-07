@@ -1,0 +1,85 @@
+name: AI design slop audit
+description: Scan HTML, CSS, templates and components for the 35 AI design slop indicators and fail the job when too many trip.
+author: Marton Rozsas
+branding:
+  icon: eye
+  color: gray-dark
+
+inputs:
+  path:
+    description: Folder or file to scan, relative to the workspace.
+    required: false
+    default: "."
+  fail-on:
+    description: Fail when at least this many indicators have scored findings (0 never fails; rules set to error in the config always fail).
+    required: false
+    default: "1"
+  min-confidence:
+    description: Report only findings at or above this confidence (low, medium, high).
+    required: false
+    default: "low"
+  min-severity:
+    description: Run only rules at or above this severity (low, medium, high).
+    required: false
+    default: "low"
+  config:
+    description: Path to a .slop-audit.json. Empty looks for one in the scanned folder or a parent.
+    required: false
+    default: ""
+  ignore:
+    description: Comma-separated rule IDs (SLOP-12) or path globs (legacy/**) to skip.
+    required: false
+    default: ""
+  format:
+    description: Report format, md, json or sarif. Use sarif with github/codeql-action/upload-sarif for code scanning.
+    required: false
+    default: "md"
+  output:
+    description: File the report is written to.
+    required: false
+    default: "slop-report.md"
+  python-version:
+    description: Python version to set up. Empty uses the Python already on the runner.
+    required: false
+    default: "3.12"
+
+outputs:
+  report:
+    description: Path of the written report.
+    value: ${{ steps.audit.outputs.report }}
+  exit-code:
+    description: 0 passed, 1 failed the threshold, 2 bad path or config.
+    value: ${{ steps.audit.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - if: inputs.python-version != ''
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+    - id: audit
+      shell: bash
+      env:
+        SLOP_SCRIPT: ${{ github.action_path }}/scripts/slop_audit.py
+        SLOP_PATH: ${{ inputs.path }}
+        SLOP_FAIL_ON: ${{ inputs.fail-on }}
+        SLOP_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        SLOP_MIN_SEVERITY: ${{ inputs.min-severity }}
+        SLOP_CONFIG: ${{ inputs.config }}
+        SLOP_IGNORE: ${{ inputs.ignore }}
+        SLOP_FORMAT: ${{ inputs.format }}
+        SLOP_OUTPUT: ${{ inputs.output }}
+      run: |
+        args=("$SLOP_PATH" --format "$SLOP_FORMAT" -o "$SLOP_OUTPUT" --fail-on "$SLOP_FAIL_ON"
+              --min-confidence "$SLOP_MIN_CONFIDENCE" --min-severity "$SLOP_MIN_SEVERITY")
+        if [ -n "$SLOP_CONFIG" ]; then args+=(--config "$SLOP_CONFIG"); fi
+        if [ -n "$SLOP_IGNORE" ]; then args+=(--ignore "$SLOP_IGNORE"); fi
+        code=0
+        python "$SLOP_SCRIPT" "${args[@]}" || code=$?
+        echo "report=$SLOP_OUTPUT" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ "$SLOP_FORMAT" = md ] && [ -f "$SLOP_OUTPUT" ]; then
+          { head -n 40 "$SLOP_OUTPUT"; echo; echo "Full report: \`$SLOP_OUTPUT\`"; } >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit "$code"

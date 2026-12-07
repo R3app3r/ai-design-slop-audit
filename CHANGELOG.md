@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- `--format sarif` (SARIF 2.1.0) for GitHub code scanning and other SARIF viewers: scored findings are errors (high-severity rules) or warnings, review findings are notes, waived findings are notes with an external suppression and the waiver reason. Paths are relative to the working directory; each result has a stable fingerprint, so moved lines stay the same alert.
+- GitHub Action (`action.yml`, composite): inputs `path`, `fail-on`, `min-confidence`, `min-severity`, `config`, `ignore`, `format`, `output`, `python-version`; outputs `report` and `exit-code`; the top of a Markdown report goes to the job summary.
+- pre-commit hook (`.pre-commit-hooks.yaml`, id `slop-audit`) and `pyproject.toml`, so `pip install` gives a `slop-audit` command.
+- Claude Code plugin: `.claude-plugin/plugin.json` and a one-plugin `marketplace.json`.
+- One version everywhere (`SKILL.md`, the script, the plugin manifests, this file), checked in CI; a `vX.Y.Z` tag publishes a GitHub release with that version's notes. CI actions are pinned to commit SHAs, with read-only permissions and Dependabot updates.
+- Fixed: on Windows, output redirected to `NUL` crashed on non-ASCII characters (it reports itself as a console).
+
 ## 1.3.0
 
 - Tiers: **scored** (specific signatures at medium or high confidence), **review** (heuristic indicators, low confidence), **info** (SLOP-08, 09, 18 volume counts) and **waived**. The score and the verdict rest on scored findings only.

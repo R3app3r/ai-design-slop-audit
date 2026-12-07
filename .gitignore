@@ -7,3 +7,5 @@ venv/
 *.log
 slop-report.*
 node_modules/
+build/
+*.egg-info/

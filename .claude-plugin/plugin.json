@@ -1,0 +1,13 @@
+{
+  "name": "ai-design-slop-audit",
+  "version": "1.4.0",
+  "description": "Audit front-end source (HTML, CSS, templates, components) for 35 recurring AI design slop indicators and propose fixes. Zero-dependency Python script; the model only runs it and edits the flagged lines.",
+  "author": {
+    "name": "Marton Rozsas",
+    "url": "https://github.com/R3app3r"
+  },
+  "homepage": "https://github.com/R3app3r/ai-design-slop-audit",
+  "repository": "https://github.com/R3app3r/ai-design-slop-audit",
+  "license": "MIT",
+  "keywords": ["design", "frontend", "audit", "css", "html", "tailwind", "lint", "ci"]
+}
