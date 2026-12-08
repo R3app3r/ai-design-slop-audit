@@ -5,7 +5,7 @@ description: >-
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.5.2"
+  version: "1.5.3"
 ---
 
 # AI design slop audit

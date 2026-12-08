@@ -37,6 +37,6 @@ body:
     attributes:
       label: Version
       description: Output of `python scripts/slop_audit.py --version`.
-      placeholder: slop_audit.py 1.5.2
+      placeholder: slop_audit.py 1.5.3
     validations:
       required: true

@@ -31,7 +31,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.5.2"
+__version__ = "1.5.3"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -178,6 +178,15 @@ REVIEW_ATTR = re.compile(r"\bitemprop\s*=\s*[\"']?reviewBody", re.I)
 LANG_ATTR = re.compile(r"(?<![\w:-])lang\s*=\s*[\"']?([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)")
 JSX_BRACES = re.compile(r"\{[^{}]*\}")
 ANY_TAG = re.compile(r"<[A-Za-z/!][^>]*>")
+# A JSX tag or fragment: "<" then a name or ">" at once, so a comparison like "a < b" never opens one.
+# Attributes may hold {expressions} nested three deep. An opening tag right after a name, ")" or "]" is a
+# TypeScript generic (useState<string>, Map<K, V>) or a comparison (a<b), not markup; "</" is always markup.
+_JSX_EXPR = r"\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}"
+JSX_TAG = re.compile(
+    r"(?:<(/)|(?<![\w$.\])\]])<)(?:([A-Za-z][\w.:-]*)"
+    r"((?:\s+(?:[^\s{}<>\"'=/]+(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|" + _JSX_EXPR + r"))?|" + _JSX_EXPR + r"))*)"
+    r"\s*(/?))?>")
+JSX_FILES = {".jsx", ".tsx"}   # markup inside JavaScript: function bodies are braces too
 
 
 # --------------------------------------------------------------------------
@@ -650,10 +659,39 @@ class Ctx:
             s = blank(s, ASTRO_FRONT)
         for rx in TEXT_MASKS:
             s = blank(s, rx)
+        if self.ext in JSX_FILES:
+            return self._jsx_text(s)
         if self.ext in JSX_LIKE:
             for _ in range(3):
                 s = blank(s, JSX_BRACES)
         return blank(s, ANY_TAG)
+
+    @staticmethod
+    def _jsx_text(s: str) -> str:
+        """Text nodes of .jsx/.tsx: the stretches between tags while inside an element. Blanking every {...} instead
+        (as for Vue or Svelte) also blanks a component's function body, and with it all of its copy."""
+        spans, depth, prev = [], 0, None
+        for m in JSX_TAG.finditer(s):
+            if depth > 0 and prev is not None and m.start() > prev:
+                spans.append((prev, m.start()))
+            if m.group(1):
+                depth = max(0, depth - 1)
+            elif not m.group(4):
+                depth += 1
+            prev = m.end()
+        buf = list(_NONNL.sub(" ", s))
+        for a, b in spans:   # one text node at a time, so a {cond && <p>..</p>} never swallows the <p>'s text
+            seg = s[a:b]
+            for _ in range(3):
+                seg = blank(seg, JSX_BRACES)
+            i = seg.find("{")   # code before nested JSX: {items.map(i => (<li>
+            if i >= 0:
+                seg = seg[:i] + _NONNL.sub(" ", seg[i:])
+            j = seg.rfind("}")   # and after it: ))}
+            if j >= 0:
+                seg = _NONNL.sub(" ", seg[:j + 1]) + seg[j + 1:]
+            buf[a:b] = seg
+        return "".join(buf)
 
     def _build_strings(self) -> str:
         if self.ext not in SCRIPTY and self.ext != ".php":

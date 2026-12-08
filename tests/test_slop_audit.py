@@ -134,6 +134,33 @@ class Walking(unittest.TestCase):
             for e in exts:
                 self.assertTrue({"SLOP-06", "SLOP-22", "SLOP-27"} <= by_file["t" + e], e)
 
+    def test_copy_inside_a_jsx_component_is_read(self):
+        hero = ('export default function Hero({ name }: { name: string }) {\n  return (\n    <section>\n'
+                '      <h1>Unlock the power of seamless workflows</h1>\n'
+                '      <p>Elevate your team. Built for scale. Trusted by thousands.</p>\n'
+                '      <p>Join 10,000+ happy customers, {name}, who boosted productivity by 300%.</p>\n'
+                '    </section>\n  );\n}\n')
+        for ext in (".tsx", ".jsx"):
+            self.assertTrue({"SLOP-12", "SLOP-33"} <= tripped(audit_files({"Hero" + ext: hero})), ext)
+
+    def test_jsx_code_is_not_copy(self):
+        code = ('type Item = { id: string; name: string };\n'
+                'function score(a: number, b: number): number {\n'
+                '  // a quiet helper: keeps the real total when a > b, and the gap when a < b\n'
+                '  if (a > b && b < 10) return a - b;\n'
+                '  return a;\n}\n'
+                'export function List({ items }: { items: Item[] }) {\n'
+                '  const [filter, setFilter] = useState<string>("");\n'
+                '  const map = new Map<string, Item>(items.map((i) => [i.id, i]));\n'
+                '  const quiet = map.size > 2 ? 1 : 0;\n'
+                '  return (\n    <ul>\n'
+                '      {items.map((item) => (\n        <li key={item.id}>{item.name} ({score(map.size, 3)})</li>\n      ))}\n'
+                '      {items.length > 0 && <li>{items.length} matches</li>}\n'
+                '    </ul>\n  );\n}\n')
+        ctx = slop.Ctx("List.tsx", ".tsx", code)
+        self.assertEqual(" ".join(ctx.view("text").split()), "( ) matches")
+        self.assertNotIn("SLOP-27", tripped(audit_files({"List.tsx": code})))
+
     def test_sourced_stat_is_not_flagged(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "a.html")
