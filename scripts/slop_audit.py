@@ -31,7 +31,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -536,6 +536,29 @@ class Ctx:
             self._cache[key] = spans
         return self._cache[key]  # type: ignore[return-value]
 
+    def selector_count(self, selector: str) -> int:
+        """Elements of this file a CSS selector list matches; 0 when the file has no markup or the selector
+        is beyond tag/.class/#id/[attr] with descendant or child combinators (pseudo-classes, siblings, *)."""
+        if self.kind != "markup" or selector == "inline style":
+            return 0
+        total = 0
+        for part in selector.split(","):
+            part = re.sub(r"\s*>\s*", " ", part.strip())
+            if not part or re.search(r"[:+~*]", part):
+                continue
+            comps = part.split()
+            if not all(SIMPLE_SEL.fullmatch(c) for c in comps):
+                continue
+            outer = [self.selector_spans(c) for c in comps[:-1]]
+            total += sum(1 for a, b in self.selector_spans(comps[-1])
+                         if all(any(x <= a and b <= y for x, y in sp) for sp in outer))
+        return total
+
+    def css_weight(self, off: int) -> int:
+        """How many elements the CSS rule around off styles (at least 1): one rule on three cards counts three times."""
+        blk = self.block_at(off)
+        return max(1, self.selector_count(blk[2])) if blk else 1
+
     def matches_selector(self, off: int, selector: str) -> bool:
         """Every compound of a descendant selector ('details p') has an element around off (order not checked)."""
         return all(any(a <= off < b for a, b in self.selector_spans(c)) for c in selector.split())
@@ -833,8 +856,13 @@ def run_rule(ctx: Ctx, rule: Rule) -> None:
                     if isinstance(r, str):
                         conf = r
                 hits.append((m, conf))
-        if len(hits) >= p.min_count:
-            suffix = " (x%d in file)" % len(hits) if p.min_count > 1 else ""
+        count = len(hits)
+        if p.scope == "css" and p.min_count > 1:   # count styled elements, not declarations
+            count = sum(ctx.css_weight(m.start()) for m, _ in hits)
+        if count >= p.min_count:
+            suffix = ""
+            if p.min_count > 1:
+                suffix = " (x%d in file)" % count if count == len(hits) else " (on %d elements in file)" % count
             for m, conf in hits:
                 ctx.emit(rule.id, m.start(), conf, p.msg + suffix)
     if rule.check:
@@ -1095,20 +1123,27 @@ def check_cards(ctx: Ctx, rule: Rule) -> None:
         has_depth = any(re.fullmatch(r"shadow(?:-\w+)?", t) for t in tokens) or any(t.startswith("bg-") for t in tokens)
         if has_border and has_round and has_depth:
             cards.append(a)
-    css_cards = []
+    css_cards, styled = [], 0
     css = ctx.css_text()
     for a, b, sel in ctx.blocks():
         body = css[a:b]
-        if (re.search(r"(?<![\w-])border(?:-width)?\s*:\s*[\d.]+(?:px|rem)", body, re.I)
-                and re.search(r"border-?radius\s*:\s*(?:[89]|\d{2,})", body, re.I)
-                and re.search(r"box-?shadow\s*:", body, re.I)):
+        if not (re.search(r"(?<![\w-])border(?:-width)?\s*:\s*[\d.]+(?:px|rem)", body, re.I)
+                and re.search(r"border-?radius\s*:\s*(?:[89]|\d{2,})", body, re.I)):
+            continue
+        shadow = re.search(r"box-?shadow\s*:", body, re.I)
+        # a fill instead of a shadow only with a clearly large radius, and never on buttons or form fields
+        filled = (re.search(r"background(?:-color)?\s*:\s*(?!\s*(?:none|transparent|inherit)\b)", body, re.I)
+                  and re.search(r"border-?radius\s*:\s*(?:1[2-9]|[2-9]\d|\d{3,})(?:\.\d+)?px", body, re.I)
+                  and not re.search(r"btn|button|input|field|select|badge|pill|chip|tag\b", sel, re.I))
+        if shadow or filled:
             css_cards.append(a)
-    for group, label in ((cards, "bordered+rounded+shadowed/filled container (utility classes)"),
-                         (css_cards, "CSS rule combining border + radius + shadow (card style)")):
-        if len(group) >= 3:
-            conf = "medium" if len(group) >= 6 else "low"
+            styled += ctx.css_weight(a)
+    for group, n, label in ((cards, len(cards), "bordered+rounded+shadowed/filled container (utility classes)"),
+                            (css_cards, styled, "CSS rule combining border + radius + shadow or fill (card style)")):
+        if n >= 3:
+            conf = "medium" if n >= 6 else "low"
             for off in group:
-                ctx.emit(rule.id, off, conf, "%s; %d in file" % (label, len(group)))
+                ctx.emit(rule.id, off, conf, "%s; %d in file" % (label, n))
 
 
 def check_diagrams(ctx: Ctx, rule: Rule) -> None:

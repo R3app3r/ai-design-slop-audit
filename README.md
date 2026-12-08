@@ -21,7 +21,7 @@ The same fictional product page twice, section for section, both audited by the 
 
 The close-ups put each part side by side at the same zoom, with the indicators the script reported and the *Do instead* fix that replaced them.
 
-A few tells on the before page still pass unflagged: the italic card text, the bordered cards and the large rounded corners. Those rules count CSS declarations, and here one CSS rule styles all three cards, so each counts once. That is why the agent still reviews the page by eye. Both pages are in [`examples/preview/`](examples/preview/): run `python scripts/slop_audit.py examples/preview/before.html` to see the full report.
+A CSS rule counts once for every element it styles in the same file, so the one rule behind the three cards reports the italic card text and the bordered cards (as review items). The large rounded corners still pass: three cards are below the four elements that rule asks for. Rules in a separate stylesheet, or with selectors beyond tag, class, id and attribute, count once. That is why the agent still reviews the page by eye. Both pages are in [`examples/preview/`](examples/preview/): run `python scripts/slop_audit.py examples/preview/before.html` to see the full report.
 
 - Single file: `scripts/slop_audit.py` (Python 3.9+, standard library only)
 - Markdown or JSON report, per-indicator findings with `file:line`, snippet, confidence and fix guidance
@@ -99,7 +99,7 @@ python ai-design-slop-audit/scripts/slop_audit.py path/to/project
 No packages to install. To get a `slop-audit` command instead, install it with pip from a release tag:
 
 ```bash
-pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.5.0"
+pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.5.1"
 slop-audit path/to/project
 ```
 
@@ -235,7 +235,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: R3app3r/ai-design-slop-audit@v1.5.0 # or pin the commit SHA of the tag
+      - uses: R3app3r/ai-design-slop-audit@v1.5.1 # or pin the commit SHA of the tag
         with:
           path: src
           min-confidence: medium
@@ -273,7 +273,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: R3app3r/ai-design-slop-audit@v1.5.0
+  - uses: R3app3r/ai-design-slop-audit@v1.5.1
     continue-on-error: true
     with:
       format: sarif
@@ -291,7 +291,7 @@ steps:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/R3app3r/ai-design-slop-audit
-    rev: v1.5.0
+    rev: v1.5.1
     hooks:
       - id: slop-audit
         # default args: [".", "--fail-on", "1", "--min-confidence", "medium"]

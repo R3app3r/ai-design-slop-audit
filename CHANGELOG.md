@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1
+
+- A CSS rule now counts once for every element it styles in the same file, for the rules that need several matches (SLOP-03 italics, SLOP-18 radii, SLOP-10 cards and the other count-based checks). One `.card p { font-style: italic }` on three cards used to count once and pass. Stylesheets without markup, and selectors with pseudo-classes, sibling combinators or `*`, still count once.
+- SLOP-10: a CSS rule with a border, a radius of 12 px or more and a background fill counts as a card, like the utility-class check already did; buttons, form fields, badges, pills, chips and tags are left out.
+
 ## 1.5.0
 
 - Inline waivers take a reason and an expiry date: `slop-ignore SLOP-05 reason:"licensed brand font" expires:2027-06-01`. With a reason the finding stays in the report as waived; without one it is dropped as before and counted in the summary (`inline_waivers`, plus a note). After the date the finding is reported again with the date in its message. `slop-ignore-file` takes the same fields.

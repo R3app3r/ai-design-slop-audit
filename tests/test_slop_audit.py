@@ -393,6 +393,36 @@ class InlineWaiversAndBaseline(unittest.TestCase):
 FILLER_P = "<p>We leverage seamless, cutting-edge tools.</p>"
 
 
+class CssRuleWeight(unittest.TestCase):
+    """A CSS rule counts once per element it styles in the same file, not once per declaration."""
+    CARDS = "".join('<div class="card"><h3>Plan %d</h3><p>Text %d</p></div>' % (i, i) for i in range(3))
+
+    def page(self, css, body=None):
+        return {"i.html": '<!doctype html><html lang="en"><head><title>T</title><style>%s</style></head><body>\n%s\n</body></html>\n'
+                % (css, self.CARDS if body is None else body)}
+
+    def test_one_italic_rule_on_three_cards(self):
+        res = audit_files(self.page(".card p { font-style: italic; }"))
+        self.assertEqual(status(res, "SLOP-03"), "REVIEW")
+        self.assertIn("font-style: italic (on 3 elements in file)",
+                      [f["message"] for f in res["findings"] if f["rule"] == "SLOP-03"])
+        one = '<div class="card"><p>Only one</p></div>'
+        self.assertEqual(status(audit_files(self.page(".card p { font-style: italic; }", one)), "SLOP-03"), "clean")
+
+    def test_unsupported_selectors_and_css_files_count_once(self):
+        self.assertEqual(status(audit_files(self.page(".card p:hover { font-style: italic; }")), "SLOP-03"), "clean")
+        files = {"site.css": ".card p { font-style: italic; }", "i.html": PAGE % self.CARDS}
+        self.assertEqual(status(audit_files(files), "SLOP-03"), "clean")   # a stylesheet alone has no elements to count
+
+    def test_filled_cards_but_not_buttons(self):
+        card = "border: 1px solid #ddd; border-radius: 24px; background: #fafafa;"
+        self.assertEqual(status(audit_files(self.page(".card { %s }" % card)), "SLOP-10"), "REVIEW")
+        buttons = "".join('<a class="btn">Go %d</a>' % i for i in range(3))
+        self.assertEqual(status(audit_files(self.page(".btn { %s }" % card, buttons)), "SLOP-10"), "clean")
+        small = "border: 1px solid #ddd; border-radius: 8px; background: #fafafa;"
+        self.assertEqual(status(audit_files(self.page(".card { %s }" % small)), "SLOP-10"), "clean")
+
+
 class LanguageAndLexicon(unittest.TestCase):
     def page(self, lang, body):
         return '<!doctype html><html lang="%s"><head><title>T</title></head><body>\n%s\n</body></html>\n' % (lang, body)
