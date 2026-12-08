@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2
+
+False positives found by checking a real site's findings against its source:
+
+- Copy in JavaScript: string literals inside `//` and `/* */` comments are no longer read as page copy, and an apostrophe in a comment ("TOW's") no longer opens a string that swallows the next line (SLOP-32, SLOP-33 and the other copy rules).
+- SLOP-35: an IntersectionObserver whose callback only sets a flag or starts and pauses work (pause an animation off screen, start a carousel) is skipped; one that changes classes, styles, opacity or transforms is still a reveal.
+- SLOP-02: a close button or other icon-only control, and anything positioned `absolute` or `fixed`, is not a pill above the headline.
+- SLOP-22 and SLOP-34: multi-letter initials count as initials (Hungarian `Sz.`, `Gy.`, `Zs.`, `Cs.`, `Dzs.`, `Ny.`, `Ty.`, `Ly.`, and `Ch.`, `Th.`, `Sh.`), so "Gergely Sz." is a name, not a title with a period or a two-word sentence. Placeholders ending in an ellipsis ("Select set...") are not sentences.
+- SLOP-33: "60 × 35mm" and "1920x1080" are dimensions, not multipliers; multipliers in table cells and definition lists are values; percentages inside CSS functions (`color-mix`, `rgba`, `calc`, gradients) are skipped; judging and jury wording marks a percentage as a rule, not a claim.
+
 ## 1.5.1
 
 - A CSS rule now counts once for every element it styles in the same file, for the rules that need several matches (SLOP-03 italics, SLOP-18 radii, SLOP-10 cards and the other count-based checks). One `.card p { font-style: italic }` on three cards used to count once and pass. Stylesheets without markup, and selectors with pseudo-classes, sibling combinators or `*`, still count once.

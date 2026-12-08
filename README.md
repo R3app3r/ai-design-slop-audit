@@ -99,7 +99,7 @@ python ai-design-slop-audit/scripts/slop_audit.py path/to/project
 No packages to install. To get a `slop-audit` command instead, install it with pip from a release tag:
 
 ```bash
-pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.5.1"
+pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.5.2"
 slop-audit path/to/project
 ```
 
@@ -235,7 +235,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: R3app3r/ai-design-slop-audit@v1.5.1 # or pin the commit SHA of the tag
+      - uses: R3app3r/ai-design-slop-audit@v1.5.2 # or pin the commit SHA of the tag
         with:
           path: src
           min-confidence: medium
@@ -273,7 +273,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: R3app3r/ai-design-slop-audit@v1.5.1
+  - uses: R3app3r/ai-design-slop-audit@v1.5.2
     continue-on-error: true
     with:
       format: sarif
@@ -291,7 +291,7 @@ steps:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/R3app3r/ai-design-slop-audit
-    rev: v1.5.1
+    rev: v1.5.2
     hooks:
       - id: slop-audit
         # default args: [".", "--fail-on", "1", "--min-confidence", "medium"]

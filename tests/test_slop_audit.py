@@ -167,6 +167,45 @@ class Detection(unittest.TestCase):
         self.assertIn("SLOP-02", self.audit_html(pill + "<div>For freelancers</div>\n<h1>Invoices</h1>\n"))
         self.assertNotIn("SLOP-02", self.audit_html(pill + "<p>" + "Long intro text. " * 8 + "</p>\n<h1>Invoices</h1>\n"))
 
+    def test_icon_close_button_is_not_a_pill(self):
+        modal = ('<div class="relative"><button class="absolute top-4 right-4 w-9 h-9 rounded-full" aria-label="Close">'
+                 '✕</button>\n<h2>New to wargaming?</h2></div>\n')
+        self.assertNotIn("SLOP-02", self.audit_html(modal))
+        icon_only = '<button class="rounded-full" aria-label="Close">✕</button>\n<h2>Settings</h2>\n'
+        self.assertNotIn("SLOP-02", self.audit_html(icon_only))
+
+    def test_multi_letter_initials_are_names(self):
+        self.assertNotIn("SLOP-22", self.audit_html("<h3>2. Gergely Sz.</h3>\n"))
+        self.assertNotIn("SLOP-34", self.audit_html("<p>Gergely Sz.</p>\n"))
+        self.assertNotIn("SLOP-34", self.audit_html("<option>Select Set...</option>\n"))
+        self.assertIn("SLOP-22", self.audit_html("<h2>Ship faster.</h2>\n"))
+
+    def test_dimensions_and_css_values_are_not_stats(self):
+        self.assertNotIn("SLOP-33", self.audit_html("<p>Oval bases: 60 × 35mm and 30 x 60mm.</p>\n"))
+        self.assertNotIn("SLOP-33", self.audit_html("<table><tr><td>3x</td></tr></table>\n"))
+        self.assertNotIn("SLOP-33", self.audit_html("<p>If several entries reach 100%, the jury decides.</p>\n"))
+        self.assertIn("SLOP-33", self.audit_html("<p>We make teams 3x more productive.</p>\n"))
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "c.js"), "const bg = { a: 'color-mix(in srgb, var(--x) 30%, transparent)' };\n")
+            self.assertNotIn("SLOP-33", tripped(slop.audit(d)))
+
+    def test_strings_inside_js_comments_are_not_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "a.js"), '// Homepage "I\'m really new to wargaming" button -> modal\n'
+                                           '// TOW\'s unit_size is free text ("5+", "1-3")\nconst x = 1;\n')
+            self.assertFalse({"SLOP-32", "SLOP-33"} & tripped(slop.audit(d)))
+            write(os.path.join(d, "a.js"), 'el.textContent = "It is really fast and simple";\n')
+            self.assertIn("SLOP-32", tripped(slop.audit(d)))
+
+    def test_pause_only_observer_is_not_a_reveal(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "a.js"), "let visible = true;\nnew IntersectionObserver(([e]) => { visible = e.isIntersecting; },"
+                                           " { threshold: 0.15 }).observe(stage);\n")
+            self.assertNotIn("SLOP-35", tripped(slop.audit(d)))
+            write(os.path.join(d, "a.js"), "new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) "
+                                           "e.target.classList.add('visible'); })).observe(el);\n")
+            self.assertIn("SLOP-35", tripped(slop.audit(d)))
+
     def test_icon_cards_in_plain_css_grid(self):
         cards = '<section class="cards">' + ''.join(
             '<div><div class="icon">*</div><h3>Feature %d</h3><p>Text.</p></div>' % i for i in range(3)) + '</section>\n'

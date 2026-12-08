@@ -31,7 +31,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.5.1"
+__version__ = "1.5.2"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -159,6 +159,9 @@ CLASS_CALL = re.compile(r"(?<![\w.])(?:clsx|cn|cva|twMerge|twJoin|classnames|cla
 TW_TAG = re.compile(r"(?<![\w.])tw\s*`([^`]*)`")
 APPLY = re.compile(r"@apply\s+([^;}\n]+)")
 STRING_LIT = re.compile(r"([\"'`])((?:\\.|(?!\1)[^\\\n])*)\1")
+# Strings and comments scanned together, left to right: an apostrophe inside a comment
+# ("TOW's unit_size ...") must not open a string, and a quote inside a comment is not copy.
+STRING_OR_COMMENT = re.compile(r"([\"'`])((?:\\.|(?!\1)[^\\\n])*)\1|(?<![:\\])//[^\n]*|/\*[\s\S]*?\*/")
 
 TEXT_MASKS = [re.compile(p, re.I) for p in (
     r"<script\b[\s\S]*?</script>", r"<style\b[\s\S]*?</style>", r"<!--[\s\S]*?-->", r"<svg\b[\s\S]*?</svg>",
@@ -657,8 +660,10 @@ class Ctx:
             return ""
         raw = self.raw
         buf = list(_NONNL.sub(" ", raw))
-        for m in STRING_LIT.finditer(raw):
+        for m in STRING_OR_COMMENT.finditer(raw):
             s = m.group(2)
+            if s is None:   # a comment
+                continue
             if re.search(r"[A-Za-z]{2,}\s+[A-Za-z]{2,}", s):
                 a = m.start(2)
                 buf[a:a + len(s)] = s
@@ -950,6 +955,20 @@ PRODUCT_BEFORE = re.compile(
     r"(?:\s+[^\s<>]+){0,2}?\s*$", re.I)
 
 
+def flt_pill_label(m, ctx, v):
+    head = re.match(r"<(\w+)\b([^>]*)>([\s\S]*?)</\1>", m.group(0))
+    if not head:
+        return True
+    cls = re.search(r"class(?:Name)?\s*=\s*[\"']([^\"']*)", head.group(2))
+    toks = [t.split(":")[-1] for t in (cls.group(1).split() if cls else [])]
+    if "absolute" in toks or "fixed" in toks:
+        return ctx.skip("positioned out of flow (close button, corner badge), not above the headline")
+    before_heading = re.split(r"<h[12]\b", m.group(0), maxsplit=1)[0]
+    if not re.search(r"[^\W\d_]{2,}", re.sub(r"<[^>]+>", "", before_heading)):
+        return ctx.skip("icon-only control, not a label pill")
+    return True
+
+
 def flt_stat(m, ctx, v):
     if ctx.in_quotation(m.start()):
         return ctx.skip("in a quotation")
@@ -964,11 +983,26 @@ def flt_stat(m, ctx, v):
     return True
 
 
+DIMENSION_AFTER = re.compile(r"\s*\d")   # "60 x 35mm", "1920x1080": a size, not a multiplier
+
+
+def flt_multiplier(m, ctx, v):
+    if DIMENSION_AFTER.match(v, m.end()):
+        return ctx.skip("dimension (N x M), not a multiplier")
+    if ctx.inside(m.start(), ("dd", "dt", "td", "th")):
+        return ctx.skip("definition or table value")
+    return flt_stat(m, ctx, v)
+
+
+CSS_FUNC_BEFORE = re.compile(r"(?:color-mix|rgba?|hsla?|hwb|oklch|oklab|lab|lch|calc|clamp|min|max|"
+                             r"(?:linear|radial|conic)-gradient|translate[XY]?|scale)\((?:[^()]|\([^()]*\))*$", re.I)
 PCT_SUFFIX = re.compile(r"-?[a-zà-ɏ]", re.I)   # Hungarian and similar: 100%-os, 100%ig, 50%-kal
-SCORE_WORDS = re.compile(r"\b(?:score[sd]?|scoring|result|points?|grade|rating|marks?|pontsz\w*|eredmény\w*)\b", re.I)
+SCORE_WORDS = re.compile(r"\b(?:score[sd]?|scoring|result|points?|grade|rating|marks?|judg\w*|jury|entries|pontsz\w*|eredmény\w*|zsűri\w*)\b", re.I)
 
 
 def flt_percent(m, ctx, v):
+    if CSS_FUNC_BEFORE.search(v[max(0, m.start() - 120):m.start()]):
+        return ctx.skip("CSS value (color-mix, rgba, calc, gradient)")
     if not flt_stat(m, ctx, v):
         return False
     if PCT_SUFFIX.match(v, m.end()):
@@ -1542,8 +1576,10 @@ def check_two_word(ctx: Ctx, rule: Rule) -> None:
                     and words[0].lower() not in abbr):
                 continue
             off = m.start(1) + max(0, text.find(s))
-            if len(words[1]) == 1 and words[1].isupper():
+            if is_initial(s.split()[-1]):
                 ctx.skip("name with an initial")
+            elif s.endswith(("..", "…")):
+                ctx.skip("placeholder with an ellipsis")
             elif " ".join(words).lower() in courtesy:
                 ctx.skip("courtesy phrase")
             elif ctx.inside(off, LABEL_TAGS):
@@ -1564,10 +1600,18 @@ def check_two_word(ctx: Ctx, rule: Rule) -> None:
 
 HEAD_RX = re.compile(r"<h([1-3])\b[^>]*>([\s\S]*?)</h\1\s*>", re.I)
 TITLE_ABBR = re.compile(r"\b(?:Inc|Ltd|Co|Corp|Dr|Mr|Ms|St|vs|etc|No)\.$")
+INITIAL = re.compile(r"(?:[^\W\d_]|Cs|Dzs?|Gy|Ly|Ny|Sz|Ty|Zs|Ch|Th|Sh)\.")
+
+
+def is_initial(w: str) -> bool:
+    """'K.', 'Sz.', 'Gy.', 'Dzs.': a capital initial, including the digraph initials of Hungarian names."""
+    return bool(INITIAL.fullmatch(w)) and w[0].isupper()
+
+
 def ends_with_initial(t: str) -> bool:
-    """'Gergely S.', '1. Lóránd K.': a name whose last word is one capital letter and a period."""
+    """'Gergely S.', '2. Gergely Sz.': a name whose last word is an initial and a period."""
     parts = t.split()
-    return len(parts) >= 2 and len(parts[-1]) == 2 and parts[-1][0].isalpha() and parts[-1][0].isupper()
+    return len(parts) >= 2 and is_initial(parts[-1])
 
 
 def check_heading_periods(ctx: Ctx, rule: Rule) -> None:
@@ -1594,6 +1638,12 @@ def check_scroll_reveal(ctx: Ctx, rule: Rule) -> None:
     scr = ctx.view("script")
     for m in re.finditer(r"IntersectionObserver", scr or ""):
         seg = scr[m.start():m.start() + 1500]
+        end = seg.find(".observe(")
+        cb = seg[:end] if end > 0 else seg
+        if (re.search(r"isIntersecting", cb)
+                and not re.search(r"classList|\.style\b|setAttribute|\.animate\(|opacity|transform|className|dataset\.\w+\s*=", cb)):
+            ctx.skip("observer only sets a flag or starts/pauses work off screen")
+            continue
         if re.search(r"classList\.(?:add|toggle)\(\s*[\"'][\w-]*(?:visible|show|in-view|inview|animate|active|revealed?|fade|appear)|style\.opacity|isIntersecting", seg):
             ctx.emit(rule.id, m.start(), "high" if re.search(r"classList|style\.opacity", seg) else "medium",
                      "IntersectionObserver toggling visibility classes/opacity (scroll reveal)")
@@ -1699,10 +1749,10 @@ RULES: List[Rule] = [
          "Do not place a pill, chip or badge directly above the page or section headline.",
          "Start with the heading; put any needed action or label in the intro paragraph or button row.",
          [P("markup", r"<(span|div|p|a|button)\b[^>]*(?<![\w-])(?:rounded-full|pill|badge|chip|tag)(?![\w])[^>]*>(?:<\1\b[^>]*>(?:(?!</\1>)[\s\S]){0,120}</\1>|(?!</?\1\b)[\s\S]){1,200}</\1>(?:\s*</(?:div|span|p|a|button)>)?\s*<h[12]\b",
-            "high", "pill/badge/chip element directly above an h1/h2"),
+            "high", "pill/badge/chip element directly above an h1/h2", flt=flt_pill_label),
           P("markup", r"<(span|div|p|a|button)\b[^>]*(?<![\w-])(?:rounded-full|pill|badge|chip|tag)(?![\w])[^>]*>(?:<\1\b[^>]*>(?:(?!</\1>)[\s\S]){0,120}</\1>|(?!</?\1\b)[\s\S]){1,200}</\1>(?:\s*</(?:div|span|p|a|button)>)?"
                       r"\s*<(p|span|div|small)\b[^>]*>[^<>{}]{1,80}</\2>\s*<h[12]\b",
-            "high", "pill/badge/chip above an h1/h2, with only a short label line between"),
+            "high", "pill/badge/chip above an h1/h2, with only a short label line between", flt=flt_pill_label),
           P("markup", r"<(Badge|Pill|Chip|Tag)\b[^>]*>[\s\S]{1,200}?</\1>\s*<h[12]\b", "high", "Badge/Pill/Chip component directly above an h1/h2", flags=0)]),
     Rule("SLOP-07", "Over-the-top detailed UI", "Layout & containers", "medium",
          "Do not decorate pages with miniature fake interfaces (device frames, mock toolbars, nested cards, status dots).",
@@ -1867,7 +1917,7 @@ RULES: List[Rule] = [
     Rule("SLOP-33", "Made-up stats", "Copy", "medium",
          "Do not publish impressive numbers that are unsourced, rounded for effect or invented.",
          "Use only figures you can source; put the source and as-of date next to the number, or omit it.",
-         [P("copy", r"(?<![\w.#$/-])\d{1,3}(?:\.\d+)?\s?[x\u00d7](?![\w])", "medium", "'Nx' multiplier claim without a nearby source", flt=flt_stat),
+         [P("copy", r"(?<![\w.#$/-])\d{1,3}(?:\.\d+)?\s?[x\u00d7](?![\w])", "medium", "'Nx' multiplier claim without a nearby source", flt=flt_multiplier),
           P("copy", r"(?<![\w.#$/-])\d{2,3}(?:\.\d+)?\s?%", "low", "percentage claim without a nearby source", flt=flt_percent),
           P("copy", r"(?<![\w.#$/-])\d{1,3}(?:,\d{3})*\+(?![\w])", "medium", "'N+' count claim without a nearby source", flt=flt_stat),
           P("copy", r"(?<![\w.#$/-])\d+(?:\.\d+)?[kKM]\+(?![\w])|(?<![\w.#$/-])\d+(?:\.\d+)?[kKM]\s+(?:users|customers|downloads|stars|teams)\b", "medium", "'10k+' style count without a nearby source", flt=flt_stat),

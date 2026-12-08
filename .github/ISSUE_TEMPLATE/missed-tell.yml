@@ -28,6 +28,6 @@ body:
     id: version
     attributes:
       label: Version
-      placeholder: slop_audit.py 1.5.1
+      placeholder: slop_audit.py 1.5.2
     validations:
       required: true

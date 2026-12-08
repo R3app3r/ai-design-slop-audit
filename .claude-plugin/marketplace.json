@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "AI design slop audit as a Claude Code plugin: one skill and a zero-dependency audit script.",
-    "version": "1.5.1"
+    "version": "1.5.2"
   },
   "plugins": [
     {
