@@ -3,7 +3,7 @@
 SLOP-01..SLOP-35 indicators and print a Markdown, JSON or SARIF report.
 
 Usage:
-    python scripts/slop_audit.py <path> [--format md|json|sarif] [--min-severity low|medium|high]
+    python scripts/slop_audit.py <path> [--format md|compact|json|sarif] [--min-severity low|medium|high]
                                  [--min-confidence low|medium|high] [--ignore X ...]
                                  [--fail-on N] [-o FILE]
 
@@ -31,7 +31,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "1.5.3"
+__version__ = "1.6.0"
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -2336,6 +2336,57 @@ def render_md(res: dict, max_per_rule: int = 8) -> str:
     return "\n".join(out) + "\n"
 
 
+def render_compact(res: dict, max_per_rule: int = 8, width: int = 60) -> str:
+    """The report for an agent: one line per finding, each rule's advice once. Same findings and order as render_md."""
+    s, t = res["summary"], res["summary"]["by_tier"]
+    ignored = res["filters"]["ignore"]
+    out = ["# Slop audit: %s, score %d/100 (0 = clean)" % (s["verdict"], s["score"]),
+           "`%s` | %d files | %d indicators scored, %d to review, of %d | findings: %d scored, %d review, %d info, %d waived"
+           " | min-severity=%s, min-confidence=%s%s | config: %s | v%s" % (
+               res["path"], res["files_scanned"], s["indicators_scored"], s["indicators_review"], s["indicators_checked"],
+               t["scored"], t["review"], t["info"], t["waived"], res["filters"]["min_severity"],
+               res["filters"]["min_confidence"], ", ignore=" + ",".join(ignored) if ignored else "",
+               res.get("config") or "none", res["version"])]
+    out += ["> Note: %s" % n for n in s.get("notes", [])]
+    out.append("Rule (severity) -> what to do instead; then one line per finding: place [confidence] what: `code` "
+               "(no \"what\" = as on the line above).")
+    advised = set()
+    for title, tier in (("Findings (scored: fix these)", "scored"), ("Review (not scored: check each by eye)", "review")):
+        shown = [i for i in res["indicators"] if i["tiers"][tier]]
+        if shown:
+            out.append("\n## %s" % title)
+        for i in shown:
+            gs = [g for g in res["groups"] if g["rule"] == i["id"] and g["tier"] == tier]
+            out.append("%s %s (%s)%s" % (i["id"], i["name"], i["severity"],
+                                         ", advice above" if i["id"] in advised else " -> " + i["do_instead"]))
+            advised.add(i["id"])
+            said = None
+            for g in gs[:max_per_rule]:
+                snippet = " ".join(g["snippet"].replace("`", "'").split())
+                if len(snippet) > width:
+                    snippet = snippet[:width - 3].rstrip() + "..."
+                out.append("- %s [%s]%s `%s`" % (_where(g).replace("`", ""), g["confidence"],
+                                                 "" if g["message"] == said else " " + g["message"] + ":", snippet))
+                said = g["message"]
+            if len(gs) > max_per_rule:
+                out.append("- and %d more (--max-per-rule or --format json)" % (len(gs) - max_per_rule))
+    info = [i for i in res["indicators"] if i["tiers"]["info"]]
+    if info:
+        out.append("\n## Info (volume counts, not scored)")
+        out += ["%s %s: %d in %d file(s)%s" % (i["id"], i["name"], i["tiers"]["info"], i["files"],
+                                               ", advice above" if i["id"] in advised else " -> " + i["do_instead"]) for i in info]
+    waived = [g for g in res["groups"] if g["tier"] == "waived"]
+    if waived:
+        out.append("\n## Waived")
+        out += ["- %s %s (%s)" % (g["rule"], _where(g, 2).replace("`", ""), g["note"]) for g in waived[:max_per_rule * 3]]
+        if len(waived) > max_per_rule * 3:
+            out.append("- and %d more" % (len(waived) - max_per_rule * 3))
+    if s.get("skipped"):
+        out.append("\nSkipped by context: " + "; ".join(
+            "%s %s" % (rid, ", ".join("%d %s" % (n, why) for why, n in reasons.items())) for rid, reasons in s["skipped"].items()))
+    return "\n".join(out) + "\n"
+
+
 def render_json(res: dict) -> str:
     return json.dumps(res, indent=2, ensure_ascii=False) + "\n"
 
@@ -2446,8 +2497,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         prog="slop_audit.py",
         description="Audit HTML/CSS/templates for the 35 AI design slop indicators (SLOP-01..SLOP-35).")
     ap.add_argument("path", nargs="?", help="project directory or single file to scan")
-    ap.add_argument("--format", choices=("md", "json", "sarif"), default="md",
-                    help="report format: md, json, or sarif for code scanning (default: md)")
+    ap.add_argument("--format", choices=("md", "compact", "json", "sarif"), default="md",
+                    help="report format: md, compact (one line per finding, about half the length), json, or sarif for "
+                         "code scanning (default: md)")
     ap.add_argument("-o", "--output", help="write the report to this file instead of stdout")
     ap.add_argument("--min-severity", choices=("low", "medium", "high"), default="low",
                     help="only run rules at or above this severity (default: low = all)")
@@ -2464,7 +2516,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="waive the findings recorded in this baseline; only new findings count")
     ap.add_argument("--write-baseline", metavar="FILE",
                     help="record every current finding (except info counts) in FILE, then exit 0")
-    ap.add_argument("--max-per-rule", type=int, default=8, help="max findings listed per indicator in the md report (default: 8)")
+    ap.add_argument("--max-per-rule", type=int, default=8, help="max findings listed per indicator in the md and compact reports (default: 8)")
     ap.add_argument("--list-rules", action="store_true", help="print the rule table and exit")
     ap.add_argument("--version", action="version", version="slop_audit.py %s" % __version__)
     args = ap.parse_args(argv)
@@ -2497,6 +2549,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         text = render_json(res)
     elif args.format == "sarif":
         text = render_sarif(res)
+    elif args.format == "compact":
+        text = render_compact(res, args.max_per_rule)
     else:
         text = render_md(res, args.max_per_rule)
     if args.output:

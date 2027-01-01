@@ -24,7 +24,7 @@ The close-ups put each part side by side at the same zoom, with the indicators t
 A CSS rule counts once for every element it styles in the same file, so the one rule behind the three cards reports the italic card text and the bordered cards (as review items). The large rounded corners still pass: three cards are below the four elements that rule asks for. Rules in a separate stylesheet, or with selectors beyond tag, class, id and attribute, count once. That is why the agent still reviews the page by eye. Both pages are in [`examples/preview/`](examples/preview/): run `python scripts/slop_audit.py examples/preview/before.html` to see the full report.
 
 - Single file: `scripts/slop_audit.py` (Python 3.9+, standard library only)
-- Markdown or JSON report, per-indicator findings with `file:line`, snippet, confidence and fix guidance
+- Markdown, compact or JSON report, per-indicator findings with `file:line`, snippet, confidence and fix guidance
 - Honest scoring: only specific signatures are scored; heuristics are listed for review, volume counts as one info line
 - A snippet repeated in many files (shared header, footer) is listed once with every place it occurs
 - Optional project config (`.slop-audit.json`): brand colours and fonts, waivers with a reason and an expiry date, rule levels, page language
@@ -99,7 +99,7 @@ python ai-design-slop-audit/scripts/slop_audit.py path/to/project
 No packages to install. To get a `slop-audit` command instead, install it with pip from a release tag:
 
 ```bash
-pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.5.3"
+pip install "git+https://github.com/R3app3r/ai-design-slop-audit@v1.6.0"
 slop-audit path/to/project
 ```
 
@@ -107,6 +107,7 @@ slop-audit path/to/project
 
 ```bash
 python scripts/slop_audit.py .                         # Markdown report to stdout
+python scripts/slop_audit.py src --format compact      # one line per finding, for an AI agent
 python scripts/slop_audit.py src --format json         # machine-readable, all findings
 python scripts/slop_audit.py src --format sarif -o slop.sarif  # for GitHub code scanning
 python scripts/slop_audit.py . -o slop-report.md       # write to a file
@@ -123,7 +124,7 @@ python scripts/slop_audit.py --list-rules
 | Option | Meaning |
 | --- | --- |
 | `<path>` | Project directory or a single file |
-| `--format md\|json\|sarif` | Report format (default `md`). SARIF 2.1.0: scored findings are errors (high-severity rules) or warnings, review findings are notes, waived findings are suppressed notes; info counts are left out |
+| `--format md\|compact\|json\|sarif` | Report format (default `md`). Compact: the same findings at about half the length, one line each, with every rule's advice once. SARIF 2.1.0: scored findings are errors (high-severity rules) or warnings, review findings are notes, waived findings are suppressed notes; info counts are left out |
 | `-o, --output FILE` | Write the report to a file |
 | `--min-severity low\|medium\|high` | Only run rules at or above this severity |
 | `--min-confidence low\|medium\|high` | Only report findings at or above this confidence |
@@ -148,6 +149,17 @@ In-source suppression: a comment containing `slop-ignore` (same or previous line
 With a reason the finding stays in the report as waived, with the reason. Without one it is dropped, as in earlier versions, and the summary counts how many were dropped that way. After the `expires` date the finding is reported again, with the date in its message.
 
 Context-aware skips: matches that are legitimate where they sit are dropped and counted under "Skipped by context" in the report (`summary.skipped` in JSON). They include quotations and reviews (`<blockquote>`, `<q>`, `<cite>`, `itemprop="reviewBody"`), list items, table cells and footers, collapsed `<details>`, text whose `lang` differs from the page, names ending in an initial ("Zsófia S."), skeleton-loader keyframes, centring transforms (`-translate-x-1/2`), hidden toggles (`opacity-0 pointer-events-none`), and single-colour or hairline gradients.
+
+### Working over SSH
+
+Nothing needs a screen. The report goes to the terminal, or to the file you name with `-o`; nothing else is written. Run the `scp` line on your own computer:
+
+```bash
+python scripts/slop_audit.py src --format compact            # short, to read in the terminal
+python scripts/slop_audit.py src --format json               # every finding, for scripts
+python scripts/slop_audit.py src -o slop-report.md
+scp me@server:project/slop-report.md .
+```
 
 ## Reading the report
 
@@ -235,7 +247,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: R3app3r/ai-design-slop-audit@v1.5.3 # or pin the commit SHA of the tag
+      - uses: R3app3r/ai-design-slop-audit@v1.6.0 # or pin the commit SHA of the tag
         with:
           path: src
           min-confidence: medium
@@ -257,7 +269,7 @@ jobs:
 | `config` | (auto) | Path to a `.slop-audit.json` |
 | `ignore` | (none) | Comma-separated rule IDs or path globs |
 | `baseline` | (none) | Baseline file from `--write-baseline`; only new findings count |
-| `format` | `md` | `md`, `json` or `sarif` |
+| `format` | `md` | `md`, `compact`, `json` or `sarif` |
 | `output` | `slop-report.md` | Report file |
 | `python-version` | `3.12` | Python to set up; empty uses the runner's |
 
@@ -273,7 +285,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: R3app3r/ai-design-slop-audit@v1.5.3
+  - uses: R3app3r/ai-design-slop-audit@v1.6.0
     continue-on-error: true
     with:
       format: sarif
@@ -291,7 +303,7 @@ steps:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/R3app3r/ai-design-slop-audit
-    rev: v1.5.3
+    rev: v1.6.0
     hooks:
       - id: slop-audit
         # default args: [".", "--fail-on", "1", "--min-confidence", "medium"]

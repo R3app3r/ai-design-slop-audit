@@ -94,6 +94,27 @@ class Options(unittest.TestCase):
         self.assertIn("## Summary", md)
         self.assertIn("SLOP-35", md)
 
+    def test_compact_has_every_finding_at_half_the_length(self):
+        res = slop.audit(os.path.join(FIX, "sloppy"), config=False)
+        text = slop.render_compact(res)
+        self.assertLess(len(text), 0.55 * len(slop.render_md(res)))
+        lines = text.splitlines()
+        groups = [g for g in res["groups"] if g["tier"] in ("scored", "review")]
+        self.assertEqual(sum(l.startswith("- ") for l in lines), len(groups))
+        for g in groups:
+            self.assertTrue(any(l.startswith("- ") and g["locations"][0] in l for l in lines), g["locations"])
+        for i in res["indicators"]:   # the advice of a tripped rule is there once, even when it is in two sections
+            self.assertEqual(text.count(i["do_instead"]), 1 if i["findings"] else 0, i["id"])
+        self.assertIn("FINDINGS, score %d/100" % res["summary"]["score"], lines[0])
+        self.assertEqual(run_cli(os.path.join(FIX, "sloppy"), "--format", "compact", "--no-config").stdout.count("SLOP-28"), 2)
+
+    def test_compact_shows_waivers_limits_and_a_clean_result(self):
+        res = audit_files({"a.html": PAGE % "".join("<p>It is really %s.</p>\n" % w for w in ("big", "red", "old"))})
+        self.assertIn("and 1 more", slop.render_compact(res, 2))
+        waived = audit_files({"a.html": PAGE % '<!-- slop-ignore SLOP-32 reason:"quote" -->\n<p>It is really big.</p>'})
+        self.assertIn("## Waived\n- SLOP-32 a.html", slop.render_compact(waived))
+        self.assertIn("CLEAN", slop.render_compact(audit_files({"a.html": PAGE % "<p>Oak table, 180 cm.</p>"})))
+
     def test_list_rules(self):
         self.assertIn("SLOP-35", run_cli("--list-rules").stdout)
 

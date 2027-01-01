@@ -5,7 +5,7 @@ description: >-
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.5.3"
+  version: "1.6.0"
 ---
 
 # AI design slop audit
@@ -23,7 +23,7 @@ Do not run it on build output (`dist/`, `.next/`); audit the source. It never re
 ## Run
 
 ```bash
-python scripts/slop_audit.py <path> [--format md|json|sarif] [--min-severity low|medium|high] \
+python scripts/slop_audit.py <path> --format compact [--min-severity low|medium|high] \
     [--min-confidence low|medium|high] [--ignore SLOP-12 --ignore "legacy/**"] [--fail-on N] [-o report.md] \
     [--baseline FILE | --write-baseline FILE]
 ```
@@ -32,7 +32,8 @@ python scripts/slop_audit.py <path> [--format md|json|sarif] [--min-severity low
 - Skips `node_modules`, `.git`, `dist`, `build`, `.next`, `vendor`, hidden dirs and minified files.
 - `--fail-on N` exits 1 when at least N indicators have scored findings (default 0 = never fail). Exit 2 = bad path or config.
 - A `.slop-audit.json` in the scanned folder or a parent is read automatically (`--config FILE`, `--no-config`). See `examples/slop-audit.example.json`.
-- `--list-rules` prints the rule table. Use `--format json` when you need every finding, `--format sarif` for GitHub code scanning.
+- `--format compact` is the report for you: one line per finding, each rule's advice once, half the tokens of the default. Use `--format md` for a report a person will read, `json` when you need every finding, `sarif` for GitHub code scanning.
+- `--list-rules` prints the rule table.
 - A legacy project that cannot fix everything at once: `--write-baseline slop-baseline.json` once, then `--baseline slop-baseline.json` in CI, so only new findings count. Suggest it; do not write one without asking.
 - SLOP-12, 32 and 34 use English word lists and skip text marked with another `lang`, unless `lexicon` in the config gives that language its own list.
 
@@ -60,7 +61,7 @@ Silence a confirmed false positive with a comment `slop-ignore SLOP-NN reason:"w
 
 ## Propose fixes
 
-For every confirmed finding, quote the indicator's **Do instead** line (in the report, full text in `references/slop-indicators.md`) and make the concrete change:
+For every confirmed finding, quote the indicator's **Do instead** line (after the `->` in the compact report, full text in `references/slop-indicators.md`) and make the concrete change:
 
 - Remove, do not restyle: drop the pill, the eyebrow, the sparkle icon, the glow, the scroll-fade script, the pulse dot.
 - Replace tokens, not one-offs: change the theme variable or Tailwind config once (tracking, radii, cream colour, font) instead of patching each use.

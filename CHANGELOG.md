@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0
+
+- `--format compact`: one line per finding and each rule's "Do instead" once, about half the length of the Markdown report, with the same findings. SKILL.md uses it, so an audit by an agent costs fewer tokens; `md` stays the default.
+- README: a short note on working over SSH. The preview pictures are smaller.
+
 ## 1.5.3
 
 - `.jsx` and `.tsx`: the copy inside a function component is read again. The text view blanked every `{...}` before looking for text, and a component's function body is a `{...}` too, so all of its headings and paragraphs vanished and SLOP-12, SLOP-32, SLOP-33 and the other copy rules found nothing. The text is now what sits between tags inside a JSX element, with `{expressions}` blanked one text node at a time, so `{list.length > 0 && <p>{n} matches</p>}` keeps "matches". TypeScript generics (`useState<string>`, `Map<K, V>`), comparisons (`a < b`) and code outside the markup are not read as copy. One known gap: a generic arrow function written `<T extends X>(...) =>` in a `.tsx` file still opens a tag. `.vue`, `.svelte` and `.astro` are unchanged.
